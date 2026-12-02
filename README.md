@@ -1,8 +1,6 @@
+
 <div align="center">
-
-<img src="crates/rustium-app/assets/logo.png" alt="Rustium logo: an orange R inside a glass voxel" width="168">
-
-# Rustium
+<img width="960" height="480" alt="Rustium logo: an orange R inside a glass voxel" src="https://github.com/user-attachments/assets/c50f9f70-673f-4206-a2dc-3ff9a6cbfd10" />
 
 **A voxel model editor written in Rust, with its own wgpu renderer and a viewport-first interface.**
 
@@ -13,7 +11,6 @@
 ![Platform](https://img.shields.io/badge/platform-Windows_·_Linux_·_macOS_·_Web-1A1D22)
 ![Status](https://img.shields.io/badge/status-M1–M7_·_preview-A6AFBC)
 
-<img src="docs/images/editor.jpg" alt="Rustium editor: a voxel scene with glass and colored blocks on a ground grid, floating glass tool panels around the viewport" width="100%">
 
 </div>
 

@@ -4,6 +4,16 @@ All notable changes to Rustium. The release workflow writes this file from
 [Conventional Commits](https://www.conventionalcommits.org/) (see `scripts/release.py`); versions follow
 [Semantic Versioning](https://semver.org/), with breaking changes bumping the minor version while it is 0.x.
 
+## [0.3.0](https://github.com/mzak-dev/Rustium/compare/v0.2.0...v0.3.0) - 2026-12-03
+
+### Features
+
+- **app:** rework the UI layout, add World mode and a per-axis brush ([a37f095](https://github.com/mzak-dev/Rustium/commit/a37f09540d8f40e63460c04aa9c028c23684d12c))
+
+### Bug fixes
+
+- **render:** load Open Image Denoise only from full paths on Windows ([2bb0274](https://github.com/mzak-dev/Rustium/commit/2bb02748ab376c63172da3581167cb0b375bb3b6))
+
 ## [0.2.0](https://github.com/mzak-dev/Rustium/releases/tag/v0.2.0) - 2026-11-12
 
 ### Features

@@ -30,11 +30,19 @@ pub struct Brush {
     pub kind: BrushKind,
     /// Edge length or thickness in voxels.
     pub size: u32,
+    /// Size along X, Y and Z of a Voxel brush; `None` means a cube of `size`. Other kinds ignore it.
+    pub extent: Option<[u32; 3]>,
 }
 
 impl Brush {
     /// Largest brush the editor accepts.
     pub const MAX_SIZE: u32 = 64;
+
+    /// The size of a Voxel brush along each axis.
+    #[must_use]
+    pub fn extents(&self) -> [u32; 3] {
+        self.extent.unwrap_or([self.size; 3])
+    }
 }
 
 impl Default for Brush {
@@ -42,6 +50,7 @@ impl Default for Brush {
         Self {
             kind: BrushKind::Voxel,
             size: 1,
+            extent: None,
         }
     }
 }
@@ -117,21 +126,21 @@ fn cube_span(size: u32) -> (i32, i32) {
     (-(size - 1) / 2, size / 2)
 }
 
-/// The box of voxel positions a Voxel brush covers: a cube centred across the hit face that rests on it, outside
+/// The box of voxel positions a Voxel brush covers: a box centred across the hit face that rests on it, outside
 /// the face for Attach and inside it, from the surface in, for Erase and Paint. Only the side of the face changes
-/// between the Tools, so a cube of any size reaches the same depth whichever way the face points.
-fn voxel_bounds(tool: VoxelTool, size: u32, hit: RayHit) -> Volume {
-    let (low, high) = cube_span(size);
-    let size = i32::try_from(size.clamp(1, Brush::MAX_SIZE)).unwrap_or(1);
+/// between the Tools, so a box of any size reaches the same depth whichever way the face points.
+fn voxel_bounds(tool: VoxelTool, extent: [u32; 3], hit: RayHit) -> Volume {
+    let spans = extent.map(cube_span);
     let base = gesture_cell(tool, hit);
     let axis = hit.face.axis();
-    // The direction the cube grows in along the face axis: away from the face for Attach, into the solid otherwise.
+    // The direction the box grows in along the face axis: away from the face for Attach, into the solid otherwise.
     let outward = hit.face.normal()[axis] > 0;
     let grows_up = outward == (tool == VoxelTool::Attach);
-    let mut min = IVec3::splat(low);
-    let mut max = IVec3::splat(high);
-    min[axis] = if grows_up { 0 } else { 1 - size };
-    max[axis] = if grows_up { size - 1 } else { 0 };
+    let mut min = IVec3::new(spans[0].0, spans[1].0, spans[2].0);
+    let mut max = IVec3::new(spans[0].1, spans[1].1, spans[2].1);
+    let depth = i32::try_from(extent[axis].clamp(1, Brush::MAX_SIZE)).unwrap_or(1);
+    min[axis] = if grows_up { 0 } else { 1 - depth };
+    max[axis] = if grows_up { depth - 1 } else { 0 };
     Volume {
         min: base + min,
         max: base + max,
@@ -145,7 +154,7 @@ pub fn brush_positions(shape: &Shape, tool: VoxelTool, brush: Brush, from: RayHi
         return Vec::new();
     }
     match brush.kind {
-        BrushKind::Voxel => cells_in(voxel_bounds(tool, brush.size, from)),
+        BrushKind::Voxel => cells_in(voxel_bounds(tool, brush.extents(), from)),
         BrushKind::Line => line_positions(tool, brush.size, from, to),
         BrushKind::Box => box_positions(tool, brush.size, from, to),
         BrushKind::Face => face_positions(shape, tool, brush.size, from),
@@ -158,7 +167,7 @@ pub fn brush_bounds(shape: &Shape, tool: VoxelTool, brush: Brush, from: RayHit, 
         return None;
     }
     if brush.kind == BrushKind::Voxel {
-        return Some(voxel_bounds(tool, brush.size, from));
+        return Some(voxel_bounds(tool, brush.extents(), from));
     }
     bounds_of(&brush_positions(shape, tool, brush, from, to))
 }
@@ -376,6 +385,24 @@ mod tests {
     }
 
     #[test]
+    fn a_voxel_brush_can_have_a_different_size_per_axis() {
+        let hit = RayHit {
+            voxel: IVec3::ZERO,
+            face: Face::PosY,
+            target: HitTarget::Voxel,
+        };
+        let bounds = voxel_bounds(VoxelTool::Attach, [3, 2, 5], hit);
+        // The face axis (Y) takes the depth, the other two the width and length.
+        assert_eq!(bounds.size(), IVec3::new(3, 2, 5));
+        let brush = Brush {
+            extent: Some([4, 1, 1]),
+            ..Brush::default()
+        };
+        assert_eq!(brush.extents(), [4, 1, 1]);
+        assert_eq!(Brush::default().extents(), [1; 3]);
+    }
+
+    #[test]
     fn erase_cubes_reach_into_the_solid_the_same_from_either_side() {
         for (face, inward) in [(Face::PosY, -1), (Face::NegY, 1), (Face::PosX, 0), (Face::NegZ, 0)] {
             let hit = RayHit {
@@ -383,7 +410,7 @@ mod tests {
                 face,
                 target: HitTarget::Voxel,
             };
-            let bounds = voxel_bounds(VoxelTool::Erase, 2, hit);
+            let bounds = voxel_bounds(VoxelTool::Erase, [2; 3], hit);
             let axis = face.axis();
             assert_eq!(bounds.size(), IVec3::splat(2), "{face:?}");
             assert_eq!(
@@ -408,6 +435,7 @@ mod tests {
             Brush {
                 kind: BrushKind::Line,
                 size: 1,
+                extent: None,
             },
             from,
             to,
@@ -424,6 +452,7 @@ mod tests {
         let brush = Brush {
             kind: BrushKind::Box,
             size: 2,
+            extent: None,
         };
         let cells = brush_positions(&shape, VoxelTool::Attach, brush, from, to);
         assert_eq!(cells.len(), 4 * 3 * 2);

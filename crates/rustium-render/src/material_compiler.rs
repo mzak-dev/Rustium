@@ -217,13 +217,33 @@ impl Emitter {
         if let Some(volume) = graph.volume_output() {
             let density = self.input(graph, volume, 0);
             let scattering = self.input(graph, volume, 1);
+            let anisotropy = self.input(graph, volume, 2);
+            let maximum = self.input(graph, volume, 3);
+            // A plain density is its own bound; a linked one (a pattern) is clipped to the Max density input, and
+            // the tracer finds the scattering points of such haze by delta tracking against that bound.
+            let linked = graph
+                .link_to(InputRef {
+                    node: volume.id,
+                    socket: 0,
+                })
+                .is_some();
+            let (density, majorant) = if linked {
+                (
+                    format!("clamp({density}, 0.0, max({maximum}, 0.0))"),
+                    format!("max({maximum}, 0.0)"),
+                )
+            } else {
+                (format!("max({density}, 0.0)"), format!("max({density}, 0.0)"))
+            };
             let _ = write!(
                 out,
-                "    surface.volume_density = max({density}, 0.0);\n\
-                 \x20   surface.volume_color = max({scattering}, vec3<f32>(0.0));\n"
+                "    surface.volume_density = {density};\n\
+                 \x20   surface.volume_majorant = {majorant};\n\
+                 \x20   surface.volume_color = max({scattering}, vec3<f32>(0.0));\n\
+                 \x20   surface.volume_g = clamp({anisotropy}, -0.95, 0.95);\n"
             );
         } else {
-            out.push_str("    surface.volume_density = 0.0;\n    surface.volume_color = vec3<f32>(1.0);\n");
+            out.push_str("    surface.volume_density = 0.0;\n    surface.volume_majorant = 0.0;\n    surface.volume_color = vec3<f32>(1.0);\n    surface.volume_g = 0.3;\n");
         }
         out.push_str("    return surface;\n}\n\n");
         out

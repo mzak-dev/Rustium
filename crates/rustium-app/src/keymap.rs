@@ -168,6 +168,11 @@ pub(crate) enum Action {
     SaveFile,
     SaveFileAs,
     OpenSettings,
+    CommandPalette,
+    ShortcutHelp,
+    OpenNodeEditor,
+    NextIsland,
+    PreviousIsland,
     FrameModel,
     StepIn,
     StepOut,
@@ -270,6 +275,11 @@ impl Action {
                 Action::SaveFile,
                 Action::SaveFileAs,
                 Action::OpenSettings,
+                Action::CommandPalette,
+                Action::ShortcutHelp,
+                Action::OpenNodeEditor,
+                Action::NextIsland,
+                Action::PreviousIsland,
                 Action::FrameModel,
                 Action::StepIn,
                 Action::StepOut,
@@ -305,6 +315,11 @@ impl Action {
             Self::SaveFile => "save-file",
             Self::SaveFileAs => "save-file-as",
             Self::OpenSettings => "open-settings",
+            Self::CommandPalette => "command-palette",
+            Self::ShortcutHelp => "shortcut-help",
+            Self::OpenNodeEditor => "open-node-editor",
+            Self::NextIsland => "next-island",
+            Self::PreviousIsland => "previous-island",
             Self::FrameModel => "frame-model",
             Self::StepIn => "step-in",
             Self::StepOut => "step-out",
@@ -338,7 +353,12 @@ impl Action {
             | Self::OpenFile
             | Self::SaveFile
             | Self::SaveFileAs
-            | Self::OpenSettings => Scope::Always,
+            | Self::OpenSettings
+            | Self::CommandPalette
+            | Self::ShortcutHelp
+            | Self::OpenNodeEditor
+            | Self::NextIsland
+            | Self::PreviousIsland => Scope::Always,
             Self::FrameModel => Scope::Viewport,
             Self::GraphTool(_)
             | Self::AddNode
@@ -363,6 +383,11 @@ impl Action {
             | Self::SaveFile
             | Self::SaveFileAs
             | Self::OpenSettings
+            | Self::CommandPalette
+            | Self::ShortcutHelp
+            | Self::OpenNodeEditor
+            | Self::NextIsland
+            | Self::PreviousIsland
             | Self::FrameModel
             | Self::StepIn
             | Self::StepOut
@@ -391,6 +416,11 @@ impl Action {
             Self::SaveFile => "menu-save",
             Self::SaveFileAs => "menu-save-as",
             Self::OpenSettings => "menu-settings",
+            Self::ShortcutHelp => "shortcut-help",
+            Self::OpenNodeEditor => "mode-effects-open",
+            Self::NextIsland => "action-next-island",
+            Self::PreviousIsland => "action-previous-island",
+            Self::CommandPalette => "command-palette",
             Self::FrameModel => "action-frame-model",
             Self::StepIn => "action-step-in",
             Self::StepOut => "action-step-out",
@@ -422,6 +452,10 @@ impl Action {
 
     pub(crate) fn default_chord(self) -> Option<Chord> {
         Some(match self {
+            Self::OpenNodeEditor => Chord {
+                shift: true,
+                ..Chord::command(Key::M)
+            },
             Self::Undo => Chord::command(Key::Z),
             Self::Redo => Chord::command(Key::Y),
             Self::NewScene => Chord::command(Key::N),
@@ -432,6 +466,13 @@ impl Action {
                 ..Chord::command(Key::S)
             },
             Self::OpenSettings => Chord::command(Key::Comma),
+            Self::CommandPalette => Chord::command(Key::K),
+            Self::ShortcutHelp => Chord::command(Key::Slash),
+            Self::NextIsland => Chord::plain(Key::F6),
+            Self::PreviousIsland => Chord {
+                shift: true,
+                ..Chord::plain(Key::F6)
+            },
             Self::FrameModel | Self::FitGraph => Chord::plain(Key::Home),
             Self::StepIn => Chord::plain(Key::Enter),
             Self::StepOut | Self::ClearRenderRegion | Self::ClearNodeSelection => Chord::plain(Key::Escape),

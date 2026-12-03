@@ -25,6 +25,9 @@ const FLAG_VOLUMETRIC: u32 = 1 << 17;
 /// The Material is see-through glass: a transmitting Surface without a Volume output (`COLOR_TRANSMISSIVE`).
 const FLAG_TRANSMISSIVE: u32 = 1 << 18;
 
+/// The Material emits light by a constant, so the path tracer samples it as a light (`COLOR_EMITTER`).
+const FLAG_EMITTER: u32 = 1 << 19;
+
 const _: () = assert!(size_of::<GpuColor>() == 16);
 
 /// The Palette as one uniform buffer shared by the raster pass and the path tracer. The Materials themselves are
@@ -65,6 +68,9 @@ impl GpuMaterialTable {
                     packed |= FLAG_NO_SHADOW;
                 }
                 // Shadow rays only dim in a see-through voxel; an opaque Surface with a Volume output still blocks.
+                if found.emits_light() {
+                    packed |= FLAG_EMITTER;
+                }
                 if found.transmits() {
                     packed |= if found.volume_output().is_some() {
                         FLAG_VOLUMETRIC

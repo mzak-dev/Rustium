@@ -290,15 +290,21 @@ impl GpuContext {
 /// Fails when the adapter cannot provide a device.
 pub async fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), Error> {
     let ray_query = adapter.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+    let timestamps = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
     let (required_features, experimental_features) = if ray_query {
         // SAFETY: ray query is experimental in wgpu; Rustium uses it behind the software fallback and only with
         // validated acceleration-structure builds.
         let token = unsafe { wgpu::ExperimentalFeatures::enabled() };
-        (wgpu::Features::EXPERIMENTAL_RAY_QUERY, token)
+        (wgpu::Features::EXPERIMENTAL_RAY_QUERY | timestamps, token)
     } else {
-        (wgpu::Features::empty(), wgpu::ExperimentalFeatures::disabled())
+        (timestamps, wgpu::ExperimentalFeatures::disabled())
     };
-    let mut required_limits = wgpu::Limits::default().using_resolution(adapter.limits());
+    let offered_limits = adapter.limits();
+    let mut required_limits = wgpu::Limits::default().using_resolution(offered_limits.clone());
+    // The path tracer reads every chunk of the Scene from one storage buffer; the default 128 MiB caps it at 4096
+    // chunks, so ask for what the adapter offers (the buffers still allocate only what a Scene needs).
+    required_limits.max_storage_buffer_binding_size = offered_limits.max_storage_buffer_binding_size;
+    required_limits.max_buffer_size = offered_limits.max_buffer_size;
     if ray_query {
         // The path tracer binds one top-level acceleration structure; take what the adapter offers for the sizes.
         let offered = adapter.limits();

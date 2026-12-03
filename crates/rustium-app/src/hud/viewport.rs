@@ -121,7 +121,7 @@ fn primary_button(
 /// A short note beside the pointer saying why the Tool would do nothing there.
 fn block_hint(ctx: &Context, hud: &Hud<'_>, pointer: Pos2, text: &str) {
     let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("tool-block-hint")));
-    let galley = painter.layout_no_wrap(text.to_owned(), crate::theme::bold(11.0), crate::theme::TEXT);
+    let galley = painter.layout_no_wrap(text.to_owned(), crate::theme::bold(11.0), crate::theme::text());
     let rect = Rect::from_min_size(pointer + egui::vec2(18.0, 14.0), galley.size()).expand2(egui::vec2(7.0, 4.0));
     painter.rect(
         rect,
@@ -130,7 +130,7 @@ fn block_hint(ctx: &Context, hud: &Hud<'_>, pointer: Pos2, text: &str) {
         Stroke::new(1.0, hud.accent().gamma_multiply(0.5)),
         StrokeKind::Inside,
     );
-    painter.galley(rect.min + egui::vec2(7.0, 4.0), galley, crate::theme::TEXT);
+    painter.galley(rect.min + egui::vec2(7.0, 4.0), galley, crate::theme::text());
 }
 
 fn draw_marquee(ctx: &Context, hud: &Hud<'_>, rect: Rect) {

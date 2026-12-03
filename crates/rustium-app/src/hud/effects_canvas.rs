@@ -398,7 +398,7 @@ fn paint_frame(painter: &egui::Painter, hud: &Hud<'_>, view: View, frame: &Frame
             Align2::LEFT_TOP,
             &frame.label,
             FontId::proportional((11.0 * view.zoom).max(6.0)),
-            theme::MUTED,
+            theme::muted(),
         );
     }
     let handle = Rect::from_center_size(rect.right_bottom() - vec2(8.0, 8.0), Vec2::splat(10.0));
@@ -500,14 +500,14 @@ fn paint_node(
         Align2::LEFT_CENTER,
         title,
         text_font(12.0, zoom, true),
-        fade(theme::TEXT),
+        fade(theme::text()),
     );
     let tag = if node.bypass {
         hud.tr("effects-bypass")
     } else {
         effects::category_label(hud, spec.category)
     };
-    let tag_color = if node.bypass { accent } else { theme::SUBTLE };
+    let tag_color = if node.bypass { accent } else { theme::subtle() };
     let tag_start = header.right()
         - 10.0 * zoom
         - painter
@@ -560,7 +560,7 @@ fn paint_row(
     let spec = node.kind.spec();
     let zoom = view.zoom;
     let rect = view.rect(row.rect);
-    let text_color = fade(theme::SOFT);
+    let text_color = fade(theme::soft());
     let font = text_font(11.0, zoom, false);
     let mono = FontId::monospace((10.5 * zoom).max(5.0));
     let socket_color = match row.kind {
@@ -662,7 +662,7 @@ fn paint_value(
 ) {
     let right = field.right_center() - vec2(6.0 * zoom, 0.0);
     let value_text = |text: String| {
-        painter.text(right, Align2::RIGHT_CENTER, text, mono.clone(), theme::TEXT);
+        painter.text(right, Align2::RIGHT_CENTER, text, mono.clone(), theme::text());
     };
     let swatch = |color: [f32; 3]| {
         let size = vec2(34.0 * zoom, 12.0 * zoom);
@@ -716,7 +716,7 @@ fn paint_value(
                     painter.circle_filled(
                         pos2(knob_x, track.center().y),
                         4.0 * zoom,
-                        if *on { theme::ON_ACCENT } else { theme::MUTED },
+                        if *on { theme::on_accent() } else { theme::muted() },
                     );
                 }
                 (Some(ParamValue::Choice(choice)), _) => {

@@ -5,6 +5,18 @@ use egui::{Color32, FontId, Rect, Response, RichText, Sense, Stroke, StrokeKind,
 use crate::icons::Icon;
 use crate::theme;
 
+pub(crate) mod chip;
+pub(crate) mod color_field;
+pub(crate) mod dialog;
+pub(crate) mod expression;
+pub(crate) mod menu;
+pub(crate) mod number_field;
+pub(crate) mod popover;
+pub(crate) mod roving;
+pub(crate) mod select;
+pub(crate) mod slider;
+pub(crate) mod structure;
+
 /// How a button is highlighted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Look {
@@ -18,23 +30,71 @@ pub(crate) enum Look {
 fn colors(ui: &Ui, response: &Response, look: Look, enabled: bool) -> (Color32, Color32) {
     let accent = ui.visuals().selection.bg_fill;
     if !enabled {
-        return (Color32::TRANSPARENT, theme::DISABLED);
+        return (Color32::TRANSPARENT, theme::disabled());
     }
     match look {
-        Look::Accent => (accent, theme::ON_ACCENT),
-        Look::On => (theme::ACTIVE, Color32::WHITE),
-        Look::Plain if response.hovered() => (theme::HOVER, Color32::WHITE),
-        Look::Plain => (Color32::TRANSPARENT, theme::MUTED),
+        Look::Accent => (accent, theme::on_accent()),
+        Look::On => (theme::active(), Color32::WHITE),
+        Look::Plain if response.hovered() => (theme::hover(), Color32::WHITE),
+        Look::Plain => (Color32::TRANSPARENT, theme::muted()),
     }
 }
 
 /// A square icon button (32 × 32 in bars, 44 × 44 on the toolbar).
 pub(crate) fn icon_button(ui: &mut Ui, icon: Icon, size: f32, look: Look, enabled: bool) -> Response {
+    icon_button_with_pop(ui, icon, size, look, enabled, 0.0)
+}
+
+/// Scale of a tile `elapsed` seconds after it became the active one: it starts small and overshoots once (the DS
+/// `easing-pop`), then rests at 1. 1 when `duration` is 0 or the pop is over.
+fn pop_scale(elapsed: f32, duration: f32) -> f32 {
+    if duration <= 0.0 || elapsed >= duration {
+        return 1.0;
+    }
+    0.88 + 0.12 * theme::motion::POP.ease(elapsed / duration)
+}
+
+/// [`icon_button`] whose tile pops over `pop_seconds` when `look` turns to [`Look::Accent`] (0 for no motion).
+pub(crate) fn icon_button_with_pop(
+    ui: &mut Ui,
+    icon: Icon,
+    size: f32,
+    look: Look,
+    enabled: bool,
+    pop_seconds: f32,
+) -> Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), sense);
     let (fill, foreground) = colors(ui, &response, look, enabled);
     let rect = if response.is_pointer_button_down_on() {
         shrink_pressed(rect)
+    } else {
+        rect
+    };
+    let rect = if pop_seconds > 0.0 {
+        let key = response.id.with("pop-start");
+        let now = ui.input(|input| input.time);
+        let started = ui.data_mut(|data| {
+            let was_accent = data
+                .get_temp::<bool>(key.with("accent"))
+                .unwrap_or(look == Look::Accent);
+            data.insert_temp(key.with("accent"), look == Look::Accent);
+            if look == Look::Accent && !was_accent {
+                data.insert_temp(key, now);
+            }
+            data.get_temp::<f64>(key)
+        });
+        #[expect(clippy::cast_possible_truncation, reason = "seconds of animation")]
+        let elapsed = started.map_or(f32::MAX, |started| (now - started) as f32);
+        if look == Look::Accent && elapsed < pop_seconds {
+            ui.ctx().request_repaint();
+        }
+        let scale = if look == Look::Accent {
+            pop_scale(elapsed, pop_seconds)
+        } else {
+            1.0
+        };
+        Rect::from_center_size(rect.center(), rect.size() * scale)
     } else {
         rect
     };
@@ -57,43 +117,13 @@ pub(crate) fn text_button(ui: &mut Ui, text: &str, height: f32, look: Look, enab
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), sense);
     let (fill, foreground) = colors(ui, &response, look, enabled);
     let text_color = if look == Look::Plain && enabled && !response.hovered() {
-        theme::MUTED
+        theme::muted()
     } else {
         foreground
     };
     ui.painter().rect_filled(rect, 7, fill);
     ui.painter()
         .galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, text_color);
-    response
-}
-
-/// One row of a popup menu: full width, a check mark when `selected`, a subtle fill on hover and when selected.
-pub(crate) fn menu_row(ui: &mut Ui, text: &str, selected: bool) -> Response {
-    let width = 180.0;
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
-    if response.hovered() {
-        ui.painter().rect_filled(rect, 6, theme::HOVER);
-    } else if selected {
-        ui.painter().rect_filled(rect, 6, theme::ACTIVE);
-    }
-    if selected {
-        let origin = rect.left_center() + vec2(10.0, 0.0);
-        let check = [vec2(0.0, 0.0), vec2(3.0, 3.5), vec2(8.0, -3.5)].map(|offset| origin + offset);
-        ui.painter()
-            .add(egui::Shape::line(check.to_vec(), Stroke::new(1.6, theme::TEXT)));
-    }
-    let color = if selected || response.hovered() {
-        Color32::WHITE
-    } else {
-        theme::TEXT
-    };
-    ui.painter().text(
-        rect.left_center() + vec2(28.0, 0.0),
-        egui::Align2::LEFT_CENTER,
-        text,
-        FontId::proportional(12.0),
-        color,
-    );
     response
 }
 
@@ -104,16 +134,16 @@ pub(crate) fn dialog_button(ui: &mut Ui, text: &str, size: Vec2, look: Look) -> 
     let (fill, foreground) = if accent {
         colors(ui, &response, Look::Accent, true)
     } else if response.hovered() {
-        (theme::HOVER, Color32::WHITE)
+        (theme::hover(), Color32::WHITE)
     } else {
-        (Color32::TRANSPARENT, theme::TEXT)
+        (Color32::TRANSPARENT, theme::text())
     };
     ui.painter().rect_filled(rect, 8, fill);
     if !accent {
         ui.painter().rect_stroke(
             rect.shrink(0.5),
             8,
-            Stroke::new(1.0, theme::FIELD_BORDER),
+            Stroke::new(1.0, theme::field_border()),
             egui::StrokeKind::Inside,
         );
     }
@@ -159,31 +189,32 @@ pub(crate) fn divider(ui: &mut Ui, height: f32) {
     let x = rect.center().x;
     ui.painter().line_segment(
         [egui::pos2(x, rect.top() + 6.0), egui::pos2(x, rect.bottom() - 6.0)],
-        Stroke::new(1.0, theme::BORDER),
+        Stroke::new(1.0, theme::border()),
     );
 }
 
 /// The pill switch from the mockups.
 pub(crate) fn switch(ui: &mut Ui, on: &mut bool, enabled: bool) -> Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, mut response) = ui.allocate_exact_size(vec2(34.0, 20.0), sense);
+    let (rect, mut response) = ui.allocate_exact_size(vec2(36.0, 24.0), sense);
     if response.clicked() {
         *on = !*on;
         response.mark_changed();
     }
     let accent = ui.visuals().selection.bg_fill;
-    let progress = ui.ctx().animate_bool_with_time(response.id, *on, 0.18);
+    let seconds = ui.style().animation_time * 2.0;
+    let progress = theme::motion::SWITCH.ease(ui.ctx().animate_bool_with_time(response.id, *on, seconds));
     let painter = ui.painter();
     let (fill, border) = if *on {
         (accent, accent)
     } else {
-        (theme::FIELD, Color32::from_rgb(0x6b, 0x75, 0x83))
+        (theme::field(), Color32::from_rgb(0x6b, 0x75, 0x83))
     };
     let fill = if enabled { fill } else { fill.gamma_multiply(0.4) };
-    painter.rect(rect, 10, fill, Stroke::new(1.0, border), StrokeKind::Inside);
-    let knob_x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, progress);
-    let knob = if *on { theme::ON_ACCENT } else { theme::MUTED };
-    painter.circle_filled(egui::pos2(knob_x, rect.center().y), 7.0, knob);
+    painter.rect(rect, 12, fill, Stroke::new(1.0, border), StrokeKind::Inside);
+    let knob_x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, progress);
+    let knob = if *on { theme::on_accent() } else { theme::muted() };
+    painter.circle_filled(egui::pos2(knob_x, rect.center().y), 8.0, knob);
     response
 }
 
@@ -191,7 +222,7 @@ pub(crate) fn switch(ui: &mut Ui, on: &mut bool, enabled: bool) -> Response {
 pub(crate) fn checkbox(ui: &mut Ui, on: &mut bool, text: &str) -> Response {
     let galley = ui
         .painter()
-        .layout_no_wrap(text.to_owned(), FontId::proportional(11.0), theme::MUTED);
+        .layout_no_wrap(text.to_owned(), FontId::proportional(11.0), theme::muted());
     let (rect, mut response) = ui.allocate_exact_size(vec2(14.0 + 6.0 + galley.size().x, 18.0), Sense::click());
     if response.clicked() {
         *on = !*on;
@@ -211,12 +242,16 @@ pub(crate) fn checkbox(ui: &mut Ui, on: &mut bool, text: &str) -> Response {
         painter.rect(
             boxed,
             3,
-            theme::FIELD,
+            theme::field(),
             Stroke::new(1.0, Color32::from_rgb(0x6b, 0x75, 0x83)),
             StrokeKind::Inside,
         );
     }
-    let color = if response.hovered() { theme::TEXT } else { theme::MUTED };
+    let color = if response.hovered() {
+        theme::text()
+    } else {
+        theme::muted()
+    };
     painter.galley_with_override_text_color(rect.left_center() + vec2(20.0, -galley.size().y / 2.0), galley, color);
     response
 }
@@ -242,8 +277,8 @@ pub(crate) fn segmented_with_unavailable<T: PartialEq + Copy>(
 ) -> bool {
     let mut changed = false;
     egui::Frame::new()
-        .fill(theme::FIELD)
-        .stroke(Stroke::new(1.0, theme::FIELD_BORDER))
+        .fill(theme::field())
+        .stroke(Stroke::new(1.0, theme::field_border()))
         .corner_radius(8)
         .inner_margin(2)
         .show(ui, |ui| {
@@ -256,14 +291,32 @@ pub(crate) fn segmented_with_unavailable<T: PartialEq + Copy>(
                 } else {
                     options.iter().collect()
                 };
-                for (option, label) in ordered.into_iter().map(|pair| (&pair.0, &pair.1)) {
+                let mut responses = Vec::with_capacity(ordered.len());
+                let mut available = Vec::with_capacity(ordered.len());
+                for (option, label) in ordered.iter().map(|pair| (&pair.0, &pair.1)) {
                     let look = if *value == *option { Look::On } else { Look::Plain };
                     let reason = unavailable(*option);
-                    let response = text_button(ui, label, 22.0, look, enabled && reason.is_none());
+                    let response = text_button(ui, label, 24.0, look, enabled && reason.is_none());
+                    available.push(enabled && reason.is_none());
                     if let Some(reason) = reason {
-                        response.on_disabled_hover_text(reason);
-                    } else if response.clicked() && *value != *option {
-                        *value = *option;
+                        responses.push(response.on_disabled_hover_text(reason));
+                    } else {
+                        if response.clicked() && *value != *option {
+                            *value = *option;
+                            changed = true;
+                        }
+                        responses.push(response);
+                    }
+                }
+                // Roving focus: the arrow keys pick the neighbouring option while one of the buttons has focus.
+                if let Some(from) = responses.iter().position(Response::has_focus)
+                    && let Some(key) = roving::pressed(ui.ctx())
+                    && let Some(to) = roving::target(from, &available, key)
+                {
+                    responses[to].request_focus();
+                    let option = ordered[to].0;
+                    if *value != option {
+                        *value = option;
                         changed = true;
                     }
                 }
@@ -274,12 +327,12 @@ pub(crate) fn segmented_with_unavailable<T: PartialEq + Copy>(
 
 /// Muted label text.
 pub(crate) fn muted(text: impl Into<String>) -> RichText {
-    RichText::new(text).color(theme::MUTED)
+    RichText::new(text).color(theme::muted())
 }
 
 /// Monospace text in the soft color.
 pub(crate) fn mono(text: impl Into<String>, size: f32) -> RichText {
-    RichText::new(text).font(FontId::monospace(size)).color(theme::SOFT)
+    RichText::new(text).font(FontId::monospace(size)).color(theme::soft())
 }
 
 /// A text button followed by a chevron, opening a dropdown.
@@ -313,12 +366,12 @@ pub(crate) fn side_tip(response: &Response, name: &str, key: &str, description: 
     let ctx = &response.ctx;
     let (name_galley, key_galley, description_galley) = ctx.fonts_mut(|fonts| {
         (
-            fonts.layout_no_wrap(name.to_owned(), theme::bold(12.0), theme::TEXT),
-            fonts.layout_no_wrap(key.to_owned(), FontId::monospace(10.0), theme::TEXT),
+            fonts.layout_no_wrap(name.to_owned(), theme::bold(12.0), theme::text()),
+            fonts.layout_no_wrap(key.to_owned(), FontId::monospace(10.0), theme::text()),
             fonts.layout(
                 description.to_owned(),
                 FontId::proportional(11.0),
-                theme::MUTED,
+                theme::muted(),
                 TIP_MAX_WIDTH - 2.0 * TIP_PAD.x,
             ),
         )
@@ -348,7 +401,7 @@ pub(crate) fn side_tip(response: &Response, name: &str, key: &str, description: 
             painter.galley(
                 inner.left_top() + vec2(0.0, (row - name_galley.size().y) / 2.0),
                 name_galley,
-                theme::TEXT,
+                theme::text(),
             );
             let cap_min = inner.right_top() - vec2(key_size.x, 0.0) + vec2(0.0, (row - key_size.y) / 2.0);
             let cap = Rect::from_min_size(cap_min, key_size);
@@ -359,11 +412,11 @@ pub(crate) fn side_tip(response: &Response, name: &str, key: &str, description: 
                 Stroke::new(1.0, Color32::from_white_alpha(51)),
                 StrokeKind::Inside,
             );
-            painter.galley(cap.center() - key_galley.size() / 2.0, key_galley, theme::TEXT);
+            painter.galley(cap.center() - key_galley.size() / 2.0, key_galley, theme::text());
             painter.galley(
                 inner.left_top() + vec2(0.0, row + 4.0),
                 description_galley,
-                theme::MUTED,
+                theme::muted(),
             );
         });
 }
@@ -402,4 +455,58 @@ pub(crate) fn text_field(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod target_size_tests {
+    /// WCAG 2.2 target size: every button drawn with a literal size is at least 24 px (DS: `size-target-min`).
+    #[test]
+    fn buttons_are_at_least_24_px() {
+        let mut files = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut checked = 0;
+        while let Some(path) = files.pop() {
+            if path.is_dir() {
+                files.extend(std::fs::read_dir(&path).unwrap().map(|entry| entry.unwrap().path()));
+                continue;
+            }
+            if path.extension().is_none_or(|ext| ext != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let production = text.split("#[cfg(test)]").next().unwrap_or_default();
+            for call in ["text_button(", "icon_button(", "dialog_button("] {
+                for (at, _) in production.match_indices(call) {
+                    let args = &production[at + call.len()..];
+                    let args = &args[..args.find(')').unwrap_or(args.len())];
+                    for number in args.split([',', ' ']).filter_map(|piece| piece.strip_suffix(".0")) {
+                        if let Ok(size) = number.parse::<u32>() {
+                            checked += 1;
+                            assert!(
+                                size >= 24,
+                                "{}: a button of {size} px is under the 24 px target",
+                                path.display()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 10, "the scan found only {checked} literal sizes");
+    }
+}
+
+#[cfg(test)]
+mod pop_tests {
+    use super::pop_scale;
+
+    #[test]
+    fn a_tile_pops_from_small_past_full_size_and_settles() {
+        assert!((pop_scale(0.0, 0.18) - 0.88).abs() < 1e-3);
+        let peak = (0..=100)
+            .map(|i| pop_scale(0.18 * i as f32 / 100.0, 0.18))
+            .fold(0.0_f32, f32::max);
+        assert!(peak > 1.0, "it overshoots once ({peak})");
+        assert_eq!(pop_scale(0.2, 0.18), 1.0);
+        assert_eq!(pop_scale(0.05, 0.0), 1.0, "no motion, no pop");
+    }
 }

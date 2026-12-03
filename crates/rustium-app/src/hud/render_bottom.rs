@@ -72,7 +72,9 @@ fn render_button(ui: &mut egui::Ui, hud: &mut Hud<'_>, icon_only: bool) {
         RenderStatus::Done => (Icon::Play, "render-again"),
     };
     let label = hud.tr(key);
-    let galley = ui.painter().layout_no_wrap(label, theme::bold(12.5), theme::ON_ACCENT);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label, theme::bold(12.5), theme::on_accent());
     let width = if icon_only {
         44.0
     } else {
@@ -102,7 +104,7 @@ fn render_button(ui: &mut egui::Ui, hud: &mut Hud<'_>, icon_only: bool) {
             },
             vec2(18.0, 18.0),
         ),
-        theme::ON_ACCENT,
+        theme::on_accent(),
     );
     if !icon_only {
         draw_label(painter, rect, galley);
@@ -115,13 +117,13 @@ fn render_button(ui: &mut egui::Ui, hud: &mut Hud<'_>, icon_only: bool) {
 fn draw_label(painter: &egui::Painter, rect: egui::Rect, galley: std::sync::Arc<egui::Galley>) {
     let text_pos = rect.left_center() + vec2(40.0, -galley.size().y / 2.0);
     let text_width = galley.size().x;
-    painter.galley(text_pos, galley, theme::ON_ACCENT);
+    painter.galley(text_pos, galley, theme::on_accent());
     painter.text(
         egui::pos2(text_pos.x + text_width + 8.0, rect.center().y),
         Align2::LEFT_CENTER,
         "F5",
         FontId::monospace(10.0),
-        theme::ON_ACCENT,
+        theme::on_accent(),
     );
 }
 
@@ -204,7 +206,7 @@ fn shot_menu(response: &egui::Response, hud: &mut Hud<'_>, index: usize, modifie
     let unchanged_hint = hud.tr("shot-update-unchanged");
     response.context_menu(|ui| {
         ui.set_min_width(190.0);
-        ui.label(RichText::new(rename_label).color(theme::SUBTLE).size(10.0));
+        ui.label(RichText::new(rename_label).color(theme::subtle()).size(10.0));
         // The field starts with the name the tile shows, so "Shot 2" can be edited rather than typed from nothing.
         let mut name = shot_label(hud, index);
         let edit = ui.add(egui::TextEdit::singleline(&mut name).desired_width(170.0));
@@ -217,19 +219,23 @@ fn shot_menu(response: &egui::Response, hud: &mut Hud<'_>, index: usize, modifie
         ui.separator();
         // Another Shot can be overwritten with what is on screen; the active one only when it differs from its save.
         let unchanged = index == hud.ui.render.active_shot && !modified;
-        let update = ui.add_enabled(!unchanged, egui::Button::new(update_label));
-        if unchanged {
-            update.on_disabled_hover_text(unchanged_hint);
-        } else if update.clicked() {
-            hud.ui.render.update_shot(index, hud.camera);
-            ui.close();
+        let items = [
+            widgets::menu::Item::new(update_label).enabled(!unchanged),
+            widgets::menu::Item::new(delete_label).enabled(hud.ui.render.shots.len() > 1),
+        ];
+        match widgets::menu::show(ui, egui::Id::unique(("shot-menu", index)), &items) {
+            Some(0) => {
+                hud.ui.render.update_shot(index, hud.camera);
+                ui.close();
+            }
+            Some(1) => {
+                hud.ui.render.delete_shot(index, hud.camera);
+                ui.close();
+            }
+            _ => {}
         }
-        if ui
-            .add_enabled(hud.ui.render.shots.len() > 1, egui::Button::new(delete_label))
-            .clicked()
-        {
-            hud.ui.render.delete_shot(index, hud.camera);
-            ui.close();
+        if unchanged {
+            ui.label(RichText::new(unchanged_hint).color(theme::subtle()).size(10.0));
         }
     });
 }
@@ -290,8 +296,8 @@ pub(crate) fn corners(ctx: &Context, hud: &mut Hud<'_>) {
                 for (button, key) in all.into_iter().take(4 - usize::from(hints_level)) {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.label(widgets::mono(button, 11.0).color(theme::TEXT));
-                        ui.label(RichText::new(hud.tr(key)).color(theme::MUTED).size(11.0));
+                        ui.label(widgets::mono(button, 11.0).color(theme::text()));
+                        ui.label(RichText::new(hud.tr(key)).color(theme::muted()).size(11.0));
                     });
                 }
             });
@@ -328,7 +334,7 @@ pub(crate) fn corners(ctx: &Context, hud: &mut Hud<'_>) {
                 };
                 // Fixed-width cells: the island keeps its width while the numbers change.
                 fixed_cell(ui, 78.0, egui::Align::LEFT, |ui| {
-                    ui.label(RichText::new(status).font(theme::bold(11.0)).color(theme::TEXT));
+                    ui.label(RichText::new(status).font(theme::bold(11.0)).color(theme::text()));
                 });
                 if readout_level < 2 {
                     // More samples than asked (the target was lowered) read as finished, not as "101 / 64".

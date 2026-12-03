@@ -1,19 +1,28 @@
 //! The viewport-first HUD from the Final mockups: floating glass islands over a full-window viewport.
 
+mod command_palette;
+mod commands;
 mod corners;
 mod cursors;
 mod effects;
 mod effects_bars;
 mod effects_canvas;
 mod effects_inspector;
+mod gallery;
 mod hotbar;
 mod inspector;
+mod model_edit;
+mod palette_material;
+mod peek;
 mod prompt;
 mod render_bottom;
 mod render_inspector;
 mod render_tools;
 mod render_viewport;
 mod scene_tree;
+mod selection_bar;
+mod shortcut_help;
+mod title_bar;
 mod toast;
 mod tool_options;
 mod tool_wheel;
@@ -23,6 +32,7 @@ mod top_right;
 mod view_cube;
 mod viewport;
 pub(crate) mod widgets;
+mod world_bar;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -52,6 +62,8 @@ use crate::settings_window::Section;
 pub(crate) enum Mode {
     /// Editing voxels with the raster viewport.
     Model,
+    /// Placing whole Models in the Scene: select, move, duplicate and instance.
+    World,
     /// The Material node editor.
     Effects,
     /// Path-traced preview and image output.
@@ -80,6 +92,14 @@ pub(crate) struct UiState {
     pub(crate) inspector_open: bool,
     pub(crate) inspector_tab: InspectorTab,
     pub(crate) palette_open: bool,
+    /// Colours pinned to the top of the palette popover.
+    pub(crate) palette_pins: Vec<rustium_core::ColorId>,
+    pub(crate) shortcut_help: bool,
+    pub(crate) gallery: bool,
+    pub(crate) recent_actions: Vec<command_palette::Entry>,
+    pub(crate) command_palette: Option<command_palette::CommandPalette>,
+    /// Peek state: when Space went down, and whether a tap left the card pinned open.
+    pub(crate) peek: peek::State,
     pub(crate) splash_open: bool,
     pub(crate) splash_opened_at: Option<f64>,
     /// The editor is still starting: the start screen stays open and locked until this is `None`.
@@ -112,12 +132,16 @@ pub(crate) struct UiState {
     pub(crate) recent: Vec<RecentItem>,
     /// File name of the open document; empty while it has never been saved.
     pub(crate) document_name: String,
+    /// Whether the open document has unsaved changes (the dot on its tab).
+    pub(crate) document_dirty: bool,
     /// Where the maximize button was drawn last frame, in points; Windows shows Snap Layouts over it.
     pub(crate) maximize_button: Option<Rect>,
     /// Settings → Input: rebinding, search and file dialogs.
     pub(crate) keymap_ui: crate::settings_input::KeymapUi,
     /// Where each island was drawn last frame, by id, so centre islands can keep clear of the corner ones.
     pub(crate) island_rects: HashMap<String, Rect>,
+    /// The focusable area of each island, for F6.
+    pub(crate) island_ids: HashMap<String, Id>,
     /// How compact each shrinking island is drawn.
     pub(crate) fit: HashMap<String, Fit>,
 }
@@ -132,7 +156,13 @@ impl UiState {
             inspector_open: true,
             inspector_tab: InspectorTab::Scene,
             palette_open: false,
+            palette_pins: Vec::new(),
+            command_palette: None,
+            shortcut_help: false,
+            gallery: gallery::requested(),
+            recent_actions: Vec::new(),
             // The start screen shows the startup progress, then closes unless the user wants it at startup.
+            peek: peek::State::default(),
             splash_open: true,
             splash_opened_at: None,
             loading: Some(crate::splash::Loading {
@@ -155,9 +185,11 @@ impl UiState {
             prompt: None,
             recent: Vec::new(),
             document_name: String::new(),
+            document_dirty: false,
             maximize_button: None,
             keymap_ui: crate::settings_input::KeymapUi::default(),
             island_rects: HashMap::new(),
+            island_ids: HashMap::new(),
             fit: HashMap::new(),
         }
     }
@@ -210,6 +242,10 @@ pub(crate) enum AppCommand {
     CancelJob,
     /// Throw away accumulated samples and trace again.
     RestartRender,
+    /// Light the render with a panorama (`.hdr` or `.exr`) chosen in a file dialog.
+    LoadEnvironment,
+    /// Go back to the sky preset.
+    ClearEnvironment,
     /// Run a Luau script chosen in a file dialog.
     RunScript,
 }
@@ -230,7 +266,6 @@ pub(crate) struct Hud<'frame> {
     pub(crate) i18n: &'frame I18n,
     pub(crate) logo: &'frame egui::TextureHandle,
     pub(crate) maximized: bool,
-    pub(crate) adapter_name: &'frame str,
     pub(crate) adapters: &'frame [rustium_render::AdapterChoice],
     /// The traversal the viewport's path tracer runs, and whether the GPU could run the hardware one.
     pub(crate) trace_engine: TraceEngine,
@@ -291,7 +326,7 @@ pub(crate) fn island<R>(
     let progress = intro_progress(ctx, hud, intro.delay);
     // The backdrop blur only samples the 3D view; over the node canvas (drawn by egui) glass would let node text
     // show through, so Effects islands are fully opaque.
-    let frame = if hud.ui.mode == Mode::Effects && frame.fill == crate::theme::PANEL {
+    let frame = if hud.ui.mode == Mode::Effects && frame.fill == crate::theme::panel() {
         frame.fill(Color32::from_rgba_unmultiplied(17, 19, 23, 255))
     } else {
         frame
@@ -323,10 +358,60 @@ pub(crate) fn island<R>(
     let rect = response.response.rect;
     hud.glass.push(Glass { rect, radius });
     hud.ui.island_rects.insert(id.to_owned(), rect);
+    hud.ui.island_ids.insert(id.to_owned(), response.response.id);
+    if ctx.memory(|memory| memory.has_focus(response.response.id)) {
+        // F6 landed here: outline the island so the keyboard user can see where focus is.
+        ui_focus_ring(ctx, rect, radius);
+    }
     if let Some(fit) = hud.ui.fit.get_mut(id) {
         fit.widths[usize::from(fit.level)] = rect.width();
     }
     response
+}
+
+fn ui_focus_ring(ctx: &Context, rect: Rect, radius: f32) {
+    let painter = ctx.layer_painter(egui::LayerId::new(Order::Foreground, Id::unique("island-focus-ring")));
+    painter.rect_stroke(
+        rect.expand(2.0),
+        radius + 2.0,
+        egui::Stroke::new(2.0, crate::theme::text_strong()),
+        egui::StrokeKind::Outside,
+    );
+}
+
+/// The island to focus after `current` among `count` islands in reading order; wraps round, and with nothing
+/// focused starts at the first (or the last when going back).
+pub(crate) fn next_island(current: Option<usize>, count: usize, backwards: bool) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    Some(match (current, backwards) {
+        (None, false) => 0,
+        (None, true) => count - 1,
+        (Some(at), false) => (at + 1) % count,
+        (Some(at), true) => (at + count - 1) % count,
+    })
+}
+
+/// F6 / Shift F6: moves keyboard focus to the next island in reading order (top to bottom, left to right).
+fn cycle_island(ctx: &Context, hud: &mut Hud<'_>, backwards: bool) {
+    let mut islands: Vec<(Rect, Id)> = hud
+        .ui
+        .island_ids
+        .iter()
+        .filter_map(|(name, id)| hud.ui.island_rects.get(name).map(|rect| (*rect, *id)))
+        .collect();
+    islands.sort_by(|a, b| {
+        (a.0.min.y.round(), a.0.min.x.round())
+            .partial_cmp(&(b.0.min.y.round(), b.0.min.x.round()))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let focused = islands
+        .iter()
+        .position(|(_, id)| ctx.memory(|memory| memory.has_focus(*id)));
+    if let Some(to) = next_island(focused, islands.len(), backwards) {
+        ctx.memory_mut(|memory| memory.request_focus(islands[to].1));
+    }
 }
 
 /// An island anchored at the horizontal centre is placed from the width its current layout measured before, instead of
@@ -484,16 +569,25 @@ pub(crate) fn draw(ctx: &Context, hud: &mut Hud<'_>) {
         render_viewport::layout(ctx, hud);
     }
     viewport_input(ctx, hud);
+    title_bar::show(ctx, hud);
     top_left::show(ctx, hud);
     top_right::show(ctx, hud);
     inspector::show(ctx, hud);
     toast::show(ctx, hud);
     match hud.ui.mode {
+        Mode::World => {
+            world_bar::show(ctx, hud);
+            toolbar::show(ctx, hud);
+            view_cube::show(ctx, hud);
+            hotbar::show(ctx, hud);
+            corners::show(ctx, hud);
+        }
         Mode::Model => {
             tool_options::show(ctx, hud);
             toolbar::show(ctx, hud);
             view_cube::show(ctx, hud);
             hotbar::show(ctx, hud);
+            selection_bar::show(ctx, hud);
             corners::show(ctx, hud);
         }
         Mode::Effects => effects::draw(ctx, hud),
@@ -516,6 +610,21 @@ pub(crate) fn draw(ctx: &Context, hud: &mut Hud<'_>) {
         shortcuts(ctx, hud);
     }
     prompt::show(ctx, hud);
+    let palette_scope = match hud.ui.mode {
+        Mode::Render => Scope::Render,
+        Mode::Effects => Scope::Effects,
+        Mode::Model | Mode::World => Scope::Model,
+    };
+    shortcut_help::show(ctx, hud, palette_scope);
+    peek::show(ctx, hud);
+    if hud.ui.gallery {
+        gallery::show(ctx, &mut hud.ui.gallery);
+    }
+    match command_palette::show(ctx, hud, palette_scope) {
+        Some(command_palette::Entry::Action(action)) => run_action(ctx, hud, action),
+        Some(command_palette::Entry::Command(command)) => command.run(hud),
+        None => {}
+    }
     cursors::update(ctx, hud);
     hud.ui.text_focus_before = ctx.egui_wants_keyboard_input();
 }
@@ -579,8 +688,8 @@ fn viewport_input(ctx: &Context, hud: &mut Hud<'_>) {
     }
 
     // Title-bar zone: the strip from the top edge down to the bottom of the top islands moves the window.
-    let in_title_zone =
-        crate::DESKTOP && pointer.is_some_and(|position| position.y - screen.min.y < MARGIN + TOP_BAR_HEIGHT);
+    let in_title_zone = crate::DESKTOP
+        && pointer.is_some_and(|position| position.y - screen.min.y < MARGIN + TITLE_HEIGHT + TOP_BAR_HEIGHT);
     if in_title_zone && response.hovered() && !hud.editor.is_stroking() {
         hud.editor.hover = None;
         if response.double_clicked() {
@@ -692,7 +801,7 @@ fn shortcuts(ctx: &Context, hud: &mut Hud<'_>) {
     let scope = match hud.ui.mode {
         Mode::Render => Scope::Render,
         Mode::Effects => Scope::Effects,
-        Mode::Model => Scope::Model,
+        Mode::Model | Mode::World => Scope::Model,
     };
     if scope == Scope::Effects {
         effects::extra_keys(ctx, hud);
@@ -717,30 +826,43 @@ fn shortcuts(ctx: &Context, hud: &mut Hud<'_>) {
         return;
     }
     for action in pressed {
-        match action {
-            Action::Undo => hud.editor.undo(),
-            Action::Redo => hud.editor.redo(),
-            Action::NewScene => hud.send(AppCommand::NewScene),
-            Action::OpenFile => hud.send(AppCommand::Open(None)),
-            Action::SaveFile => hud.send(AppCommand::Save),
-            Action::SaveFileAs => hud.send(AppCommand::SaveAs),
-            Action::OpenSettings => hud.ui.settings_section = Some(Section::General),
-            Action::FrameModel => hud.send(AppCommand::FrameModel),
-            Action::Tool(tool) => hud.editor.tool = tool,
-            Action::Slot(slot) => hud.editor.active_slot = usize::from(slot),
-            Action::StepIn | Action::StepOut | Action::DeleteNodes => focus_action(hud, action),
-            Action::GraphTool(_)
-            | Action::AddNode
-            | Action::FrameNodes
-            | Action::FitGraph
-            | Action::DeleteGraphSelection
-            | Action::DuplicateNodes
-            | Action::SelectAllNodes
-            | Action::ClearNodeSelection
-            | Action::MaterialSlot(_) => effects::shortcut(ctx, hud, action),
-            Action::RenderTool(_) | Action::RenderStart | Action::ClearRenderRegion => {
-                render_viewport::shortcut(hud, action);
-            }
+        run_action(ctx, hud, action);
+    }
+}
+
+/// Runs one action: from a shortcut or from the command palette.
+fn run_action(ctx: &Context, hud: &mut Hud<'_>, action: Action) {
+    match action {
+        Action::Undo => hud.editor.undo(),
+        Action::Redo => hud.editor.redo(),
+        Action::NewScene => hud.send(AppCommand::NewScene),
+        Action::OpenFile => hud.send(AppCommand::Open(None)),
+        Action::SaveFile => hud.send(AppCommand::Save),
+        Action::SaveFileAs => hud.send(AppCommand::SaveAs),
+        Action::OpenSettings => hud.ui.settings_section = Some(Section::General),
+        Action::OpenNodeEditor => {
+            hud.editor.release();
+            hud.ui.mode = Mode::Effects;
+        }
+        Action::NextIsland => cycle_island(ctx, hud, false),
+        Action::PreviousIsland => cycle_island(ctx, hud, true),
+        Action::ShortcutHelp => hud.ui.shortcut_help = !hud.ui.shortcut_help,
+        Action::CommandPalette => hud.ui.command_palette = Some(command_palette::CommandPalette::default()),
+        Action::FrameModel => hud.send(AppCommand::FrameModel),
+        Action::Tool(tool) => hud.editor.tool = tool,
+        Action::Slot(slot) => hud.editor.active_slot = usize::from(slot),
+        Action::StepIn | Action::StepOut | Action::DeleteNodes => focus_action(hud, action),
+        Action::GraphTool(_)
+        | Action::AddNode
+        | Action::FrameNodes
+        | Action::FitGraph
+        | Action::DeleteGraphSelection
+        | Action::DuplicateNodes
+        | Action::SelectAllNodes
+        | Action::ClearNodeSelection
+        | Action::MaterialSlot(_) => effects::shortcut(ctx, hud, action),
+        Action::RenderTool(_) | Action::RenderStart | Action::ClearRenderRegion => {
+            render_viewport::shortcut(hud, action);
         }
     }
 }
@@ -801,6 +923,8 @@ pub(crate) fn corner(top_left: u8, top_right: u8, bottom_right: u8, bottom_left:
 }
 
 pub(crate) const MARGIN: f32 = 12.0;
+/// Height of the title strip (document tab, window title, window buttons) above the top islands.
+pub(crate) const TITLE_HEIGHT: f32 = 40.0;
 pub(crate) const INSPECTOR_WIDTH: f32 = 296.0;
 pub(crate) const TOP_BAR_HEIGHT: f32 = 44.0;
 
@@ -820,5 +944,48 @@ mod fit_tests {
         assert_eq!(fit.widths, [300.0, 200.0, 0.0, 0.0, 0.0], "no level is measured again");
         fit.switch_key(2);
         assert_eq!(fit.widths[0], 320.0);
+    }
+}
+
+#[cfg(test)]
+mod island_focus_tests {
+    use super::next_island;
+
+    #[test]
+    fn f6_walks_the_islands_and_wraps() {
+        assert_eq!(next_island(None, 3, false), Some(0));
+        assert_eq!(next_island(None, 3, true), Some(2));
+        assert_eq!(next_island(Some(2), 3, false), Some(0));
+        assert_eq!(next_island(Some(0), 3, true), Some(2));
+        assert_eq!(next_island(Some(1), 3, false), Some(2));
+        assert_eq!(next_island(None, 0, false), None);
+    }
+}
+
+#[cfg(test)]
+mod island_focus_area_tests {
+    use super::*;
+
+    #[test]
+    fn a_click_sensing_area_can_take_keyboard_focus() {
+        let ctx = Context::default();
+        let run = |ctx: &Context, focus: Option<Id>| -> Id {
+            let mut area_id = None;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                if let Some(id) = focus {
+                    ui.ctx().memory_mut(|memory| memory.request_focus(id));
+                }
+                let response = egui::Area::new(Id::unique("probe"))
+                    .sense(egui::Sense::click_and_drag())
+                    .show(ui.ctx(), |ui| ui.label("island"));
+                area_id = Some(response.response.id);
+            });
+            output.textures_delta.clear();
+            area_id.expect("area drawn")
+        };
+        let id = run(&ctx, None);
+        run(&ctx, Some(id));
+        run(&ctx, None);
+        assert!(ctx.memory(|memory| memory.has_focus(id)), "the area did not keep focus");
     }
 }

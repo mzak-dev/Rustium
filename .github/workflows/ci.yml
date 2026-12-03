@@ -30,6 +30,8 @@ jobs:
       # rustfmt.toml uses nightly-only options (import granularity, comment wrapping).
       - run: rustup toolchain install nightly --profile minimal --component rustfmt --no-self-update
       - run: cargo +nightly fmt --all -- --check
+      # The theme tokens are generated from docs/design/tokens.json.
+      - run: python3 -I scripts/gen_tokens.py --check
 
   release-tooling:
     name: Release tooling

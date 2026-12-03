@@ -9,7 +9,7 @@ use color_eyre::eyre::{Result, WrapErr, eyre};
 use egui::ViewportId;
 use fluent_bundle::FluentValue;
 use glam::{IVec3, Vec3};
-use rustium_core::{ChunkMesh, Volume, mesh_chunk};
+use rustium_core::{Borders, ChunkMesh, Volume, mesh_chunk};
 use rustium_platform::{HitRegions, Platform};
 use rustium_render::{
     AdapterChoice, CameraUniform, CubeInstance, GlassRect, GpuContext, GpuPreferences, LineVertex, ModelDraw,
@@ -36,6 +36,7 @@ use crate::files::{self, Document, Io, Pending};
 use crate::hud::{self, AppCommand, Hud, Mode, PreviewShape, Toast, UiState};
 use crate::i18n::I18n;
 use crate::mcp::McpHost;
+use crate::mesh_worker::MeshWorker;
 use crate::recent::{self, RecentFile};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::render_job::{Destination, JobSpec, Output, OutputKind};
@@ -51,6 +52,22 @@ use crate::{render_job, settings_window, splash, theme};
 mod documents;
 
 use documents::PromptAnswer;
+
+/// Time one frame spends meshing chunks; the rest waits for the next frame.
+const MESH_BUDGET: Duration = Duration::from_millis(6);
+
+/// Chunks meshed on the frame (the ones under the brush); a worker thread takes the rest.
+const FRAME_CHUNKS: usize = 4;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn start_mesher() -> Option<MeshWorker> {
+    MeshWorker::start()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn start_mesher() -> Option<MeshWorker> {
+    None
+}
 
 const LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
 
@@ -174,12 +191,13 @@ struct Running {
     ui: UiState,
     i18n: I18n,
     mesh: ChunkMesh,
+    /// Meshes the chunks that do not fit the frame; `None` where threads are not available.
+    mesher: Option<MeshWorker>,
     /// Edit animations in the 3D view, timed on `clock`.
     animator: Animator,
     clock: Instant,
     preview: Preview,
     sample_counts: Vec<u32>,
-    adapter_name: String,
     /// Every graphics device on the machine, for the Settings → Performance pickers.
     adapters: Vec<AdapterChoice>,
     /// The listing of `adapters` while it runs.
@@ -366,7 +384,6 @@ impl Running {
         let samples = best_sample_count(&sample_counts, settings.msaa_samples);
         let mut viewport = ViewportRenderer::new(&gpu, samples);
         viewport.set_ray_tracing(&gpu, ray_tracing(settings.ray_tracing));
-        let adapter_name = gpu.adapter_info().name;
         info!(samples, "viewport ready");
 
         let egui_ctx = egui::Context::default();
@@ -432,11 +449,11 @@ impl Running {
             ui,
             i18n: I18n::new(settings.language),
             mesh: ChunkMesh::default(),
+            mesher: start_mesher(),
             animator: Animator::default(),
             clock: Instant::now(),
             preview: Preview::default(),
             sample_counts,
-            adapter_name,
             adapters: Vec::new(),
             adapters_job: None,
             frames_drawn: 0,
@@ -467,7 +484,7 @@ impl Running {
             bottom: rect.max.y * pixels_per_point,
         };
         let size = self.window.inner_size();
-        let strip = hud::MARGIN + hud::TOP_BAR_HEIGHT;
+        let strip = hud::MARGIN + hud::TITLE_HEIGHT + hud::TOP_BAR_HEIGHT;
         let regions = HitRegions {
             size: (size.width as f32, size.height as f32),
             resize_border: 6.0 * pixels_per_point,
@@ -538,7 +555,6 @@ impl Running {
                 i18n: &self.i18n,
                 logo: &self.logo,
                 maximized,
-                adapter_name: &self.adapter_name,
                 adapters: &self.adapters,
                 trace_engine: self.viewport.trace_engine(),
                 ray_query_supported: self.gpu.supports_ray_query(),
@@ -572,6 +588,8 @@ impl Running {
             .map_or(Duration::MAX, |viewport| viewport.repaint_delay);
         let compiling = *self.viewport.material_status() == rustium_render::CompileStatus::Compiling
             || self.animator.is_moving()
+            || self.editor.has_dirty()
+            || self.mesher.as_ref().is_some_and(|worker| worker.pending() > 0)
             || self.ui.loading.is_some();
         let settling = self.ui.mode != Mode::Render && self.viewport.is_settling();
         let repaint_delay =
@@ -625,15 +643,21 @@ impl Running {
         };
         let glass_rects: Vec<GlassRect> = glass
             .iter()
+            .filter(|glass| glass.radius >= 0.0)
             .map(|glass| GlassRect {
                 min: (glass.rect.min.to_vec2() * pixels_per_point).into(),
                 max: (glass.rect.max.to_vec2() * pixels_per_point).into(),
                 radius: glass.radius * pixels_per_point,
             })
             .collect();
-        let background = settings
-            .background
-            .map(|channel| (f32::from(channel) / 255.0).powf(2.2));
+        // A background the user never changed follows the theme (AMOLED: true black).
+        let background = if settings.background == Settings::default().background {
+            let [r, g, b, _] = theme::viewport().to_srgba_unmultiplied();
+            [r, g, b]
+        } else {
+            settings.background
+        }
+        .map(|channel| (f32::from(channel) / 255.0).powf(2.2));
         let effects_view = (self.ui.mode == Mode::Effects).then(|| self.effects_view(pixels_per_point));
         let preview = effects_view.is_some().then_some(self.ui.effects.preview);
         if preview != self.drawn_preview {
@@ -762,12 +786,45 @@ impl Running {
             }
             AppCommand::RestartRender => self.viewport.restart_trace(),
             #[cfg(not(target_arch = "wasm32"))]
+            AppCommand::LoadEnvironment => self.load_environment(),
+            // The browser has no file dialog for panoramas.
+            #[cfg(target_arch = "wasm32")]
+            AppCommand::LoadEnvironment => {}
+            AppCommand::ClearEnvironment => {
+                self.viewport.set_environment(&self.gpu, None);
+                self.ui.render.environment_name = None;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             AppCommand::RunScript => self.run_script_file(),
             // Scripts are desktop only; the browser's menu has no entry for them.
             #[cfg(target_arch = "wasm32")]
             AppCommand::RunScript => {}
         }
         false
+    }
+
+    /// Asks for a panorama and lights the render with it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_environment(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(self.i18n.tr("environment-filter"), &["hdr", "exr"])
+            .pick_file()
+        else {
+            return;
+        };
+        match crate::environment_file::load(&path) {
+            Ok(environment) => {
+                self.viewport.set_environment(&self.gpu, Some(environment));
+                self.ui.render.environment_name = path.file_name().map(|name| name.to_string_lossy().into_owned());
+            }
+            Err(error) => {
+                warn!(path = %path.display(), %error, "cannot load the environment");
+                let text = self
+                    .i18n
+                    .tr_args("environment-failed", &[("error", FluentValue::from(error.to_string()))]);
+                self.ui.toast = Some(Toast::new(text, true));
+            }
+        }
     }
 
     fn apply_settings(&mut self, settings: &Settings) {
@@ -884,7 +941,12 @@ impl Running {
         self.animator.tick(now);
         let remesh = self.animator.take_remesh();
         if !remesh.is_empty() {
-            self.editor.mark_dirty(remesh);
+            self.editor.mark_dirty(
+                remesh
+                    .into_iter()
+                    .map(|(shape, coord)| (shape, coord, Borders::NONE))
+                    .collect(),
+            );
         }
     }
 
@@ -894,8 +956,31 @@ impl Running {
         if reset {
             self.viewport.clear_chunks();
             self.preview.invalidate();
+            if let Some(worker) = &mut self.mesher {
+                worker.reset();
+            }
         }
-        for (shape_id, coord) in chunks {
+        // Meshes the worker finished since the last frame.
+        if let Some(worker) = &mut self.mesher {
+            for done in worker.take() {
+                self.viewport
+                    .upload_chunk(&self.gpu, done.shape_id, done.coord, &done.mesh);
+            }
+        }
+        let mut chunks = chunks;
+        self.editor.prioritise(&mut chunks);
+        let started = Instant::now();
+        let mut chunks = chunks.into_iter();
+        let mut meshed = 0_usize;
+        while let Some((shape_id, coord)) = chunks.next() {
+            let on_frame = self.mesher.is_none() || meshed < FRAME_CHUNKS;
+            // Without a worker (the web) the chunks that do not fit the budget wait for the next frame.
+            if self.mesher.is_none() && meshed > 0 && started.elapsed() > MESH_BUDGET {
+                self.editor
+                    .requeue(std::iter::once((shape_id, coord)).chain(&mut chunks));
+                break;
+            }
+            meshed += 1;
             let Some(shape) = self.editor.scene.shape(shape_id) else {
                 continue;
             };
@@ -905,17 +990,26 @@ impl Running {
             } else {
                 Vec::new()
             };
-            if hidden.is_empty() {
-                mesh_chunk(shape, coord, self.editor.transparency(), &mut self.mesh);
+            let visible;
+            let shape = if hidden.is_empty() {
+                shape
             } else {
-                mesh_chunk(
-                    &shape.with_hidden(hidden),
-                    coord,
-                    self.editor.transparency(),
-                    &mut self.mesh,
-                );
+                visible = shape.with_hidden(hidden);
+                &visible
+            };
+            match &mut self.mesher {
+                Some(worker) if !on_frame => {
+                    worker.submit(shape_id, coord, shape.clone(), self.editor.transparency());
+                }
+                worker => {
+                    // The chunks under the brush are meshed here, so an edit shows in the same frame.
+                    if let Some(worker) = worker {
+                        worker.supersede(shape_id, coord);
+                    }
+                    mesh_chunk(shape, coord, self.editor.transparency(), &mut self.mesh);
+                    self.viewport.upload_chunk(&self.gpu, shape_id, coord, &self.mesh);
+                }
             }
-            self.viewport.upload_chunk(&self.gpu, shape_id, coord, &self.mesh);
         }
     }
 
@@ -985,10 +1079,10 @@ impl Running {
         }
         let render = &self.ui.render;
         let voxel_size = self.editor.scene.voxel_size();
-        let still_format = if render.format == ImageFormat::Exr {
-            ImageFormat::Exr
-        } else {
-            ImageFormat::Png
+        let still_format = match render.format {
+            ImageFormat::Exr => ImageFormat::Exr,
+            ImageFormat::Png16 => ImageFormat::Png16,
+            ImageFormat::Png | ImageFormat::Mp4 => ImageFormat::Png,
         };
         let outputs = match kind {
             JobKind::Image => vec![Output {

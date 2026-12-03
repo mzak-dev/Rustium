@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use rustium_core::Scene;
-use rustium_render::{OfflineRenderer, TraceFrame, TraceImage};
+use rustium_render::{OfflineRenderer, RenderPass, TraceFrame, TraceImage};
 use tracing::{error, info, warn};
 
 use crate::render_mode::{ImageFormat, VIDEO_FPS};
@@ -193,7 +193,7 @@ fn ask_where(spec: &JobSpec) -> Answer {
         (Destination::File, Some(OutputKind::Still(format))) => {
             let (label, extension) = match format {
                 ImageFormat::Exr => ("OpenEXR", "exr"),
-                ImageFormat::Png | ImageFormat::Mp4 => ("PNG", "png"),
+                ImageFormat::Png | ImageFormat::Png16 | ImageFormat::Mp4 => ("PNG", "png"),
             };
             rfd::FileDialog::new()
                 .add_filter(label, &[extension])
@@ -248,6 +248,29 @@ fn render_outputs(
                     continue;
                 };
                 match render_frame(frame, progress, cancel, render)? {
+                    Some(image) if *format == ImageFormat::Exr => {
+                        // The EXR carries the beauty and the AOV passes as layers, rendered one after another.
+                        let mut passes = Vec::new();
+                        for (name, pass) in EXR_PASSES {
+                            let aov = TraceFrame { pass, ..*frame };
+                            let mut keep_going = |_samples: u32| !cancel.load(Ordering::Relaxed);
+                            match render(&aov, &mut keep_going)? {
+                                Some(aov_image) => passes.push((name, aov_image)),
+                                None => return Ok(SaveOutcome::Cancelled),
+                            }
+                        }
+                        let mut layers = vec![render_output::ExrLayer {
+                            name: "beauty",
+                            image: &image,
+                        }];
+                        layers.extend(
+                            passes
+                                .iter()
+                                .map(|(name, aov)| render_output::ExrLayer { name, image: aov }),
+                        );
+                        render_output::write_exr_layers(&path, &layers)?;
+                        Finished::File(path)
+                    }
                     Some(image) => {
                         write_still(&path, &image, *format, spec)?;
                         Finished::File(path)
@@ -284,6 +307,13 @@ fn render_outputs(
     })
 }
 
+/// The AOV passes stored next to the beauty in an EXR, with their layer names.
+const EXR_PASSES: [(&str, RenderPass); 3] = [
+    ("albedo", RenderPass::Albedo),
+    ("normal", RenderPass::Normal),
+    ("depth", RenderPass::Depth),
+];
+
 fn extension(kind: &OutputKind) -> &'static str {
     match kind {
         OutputKind::Still(ImageFormat::Exr) => "exr",
@@ -295,7 +325,20 @@ fn extension(kind: &OutputKind) -> &'static str {
 fn write_still(path: &Path, image: &TraceImage, format: ImageFormat, spec: &JobSpec) -> Result<()> {
     match format {
         ImageFormat::Exr => render_output::write_exr(path, image),
-        ImageFormat::Png | ImageFormat::Mp4 => render_output::write_png(path, image, spec.transparent, spec.exposure),
+        ImageFormat::Png | ImageFormat::Mp4 => render_output::write_png(
+            path,
+            image,
+            spec.transparent,
+            spec.exposure,
+            render_output::PngDepth::Eight,
+        ),
+        ImageFormat::Png16 => render_output::write_png(
+            path,
+            image,
+            spec.transparent,
+            spec.exposure,
+            render_output::PngDepth::Sixteen,
+        ),
     }
 }
 
@@ -480,6 +523,7 @@ impl VideoSink {
                     image,
                     false,
                     exposure,
+                    render_output::PngDepth::Eight,
                 )
             }
         }
@@ -557,6 +601,12 @@ mod tests {
             running: true,
             frame_rect: [0.0; 4],
             exposure: 1.0,
+            tonemapper: rustium_render::Tonemapper::default(),
+            white_balance_kelvin: rustium_render::NEUTRAL_KELVIN,
+            bloom: 0.0,
+            env_intensity: 1.0,
+            env_rotation_degrees: 0.0,
+            projection: rustium_render::Projection::default(),
             style: RenderStyle::Traced,
             denoise: false,
             lens: None,
@@ -572,6 +622,9 @@ mod tests {
             samples: frame.samples,
             rgba: [shade, shade * 0.5, 0.2, 1.0].repeat((width * height) as usize),
             display_ready: false,
+            tonemapper: rustium_render::Tonemapper::default(),
+            white_balance_kelvin: rustium_render::NEUTRAL_KELVIN,
+            bloom: 0.0,
         }
     }
 
@@ -697,6 +750,55 @@ mod tests {
             assert!(folder.join(format!("out/shot-{number}.png")).is_file());
         }
         assert_eq!(progress.done.load(Ordering::Relaxed), 3);
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn an_exr_still_carries_the_beauty_and_the_aov_passes_as_layers() {
+        let folder = scratch("exr-layers");
+        let spec = JobSpec {
+            outputs: vec![Output {
+                name: "shot".to_owned(),
+                kind: OutputKind::Still(ImageFormat::Exr),
+                frames: vec![frame()],
+            }],
+            destination: Destination::Folder,
+            exposure: 1.0,
+            transparent: false,
+        };
+        let progress = Progress::default();
+        progress.total.store(spec.total_frames(), Ordering::Relaxed);
+        let mut passes = Vec::new();
+        let mut render = |frame: &TraceFrame, report: &mut dyn FnMut(u32) -> bool| {
+            passes.push(frame.pass);
+            fake(frame, report)
+        };
+        let outcome = render_outputs(
+            &spec,
+            &folder.join("out"),
+            "ffmpeg",
+            &progress,
+            &AtomicBool::new(false),
+            &mut render,
+        )
+        .unwrap();
+        assert!(matches!(outcome, SaveOutcome::Batch { count: 1, .. }), "{outcome:?}");
+        assert_eq!(
+            passes,
+            vec![
+                RenderPass::Beauty,
+                RenderPass::Albedo,
+                RenderPass::Normal,
+                RenderPass::Depth
+            ]
+        );
+        assert_eq!(
+            progress.done.load(Ordering::Relaxed),
+            1,
+            "the passes are not extra frames"
+        );
+        let read = exr::prelude::read_all_flat_layers_from_file(folder.join("out/shot.exr")).unwrap();
+        assert_eq!(read.layer_data.len(), 4);
         let _ = fs::remove_dir_all(folder);
     }
 

@@ -21,6 +21,9 @@ pub enum Error {
     /// The surface reported a validation error while acquiring a frame.
     #[error("the window surface failed validation")]
     SurfaceValidation,
+    /// An environment image could not be read or is not usable.
+    #[error("unusable environment image: {0}")]
+    Environment(String),
     /// The traced image could not be copied back from the GPU, or nothing has been traced yet.
     #[error("cannot read the rendered image back from the GPU")]
     Readback,

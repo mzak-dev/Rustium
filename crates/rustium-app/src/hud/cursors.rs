@@ -51,7 +51,7 @@ pub(super) fn update(ctx: &Context, hud: &mut Hud<'_>) {
         zooming,
     };
     let spec = match hud.ui.mode {
-        Mode::Model => Some(cursor::resolve_model(&model_context(hud, raw))),
+        Mode::Model | Mode::World => Some(cursor::resolve_model(&model_context(hud, raw))),
         Mode::Render => cursor::resolve_render(RenderCtx {
             tool: hud.ui.render.tool,
             in_frame: render_viewport::frame_contains(hud, pointer),

@@ -438,6 +438,7 @@ impl Running {
             self.title = title;
         }
         self.ui.document_name = self.doc.file_name().unwrap_or_default();
+        self.ui.document_dirty = self.is_dirty();
     }
 }
 

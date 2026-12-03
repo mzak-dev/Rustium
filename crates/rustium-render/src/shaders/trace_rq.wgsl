@@ -24,7 +24,7 @@ fn chunk_record(model: ModelRecord, chunk: vec3<i32>) -> ModelRecord {
 // so the callers read the candidate themselves.)
 fn trace_chunk(index: u32, box_index: u32, origin: vec3<f32>, dir: vec3<f32>, mode: u32) -> Hit {
     let chunk = chunk_boxes[box_index].xyz;
-    return trace_record(chunk_record(models[index], chunk), index, origin, dir, mode, 0u);
+    return trace_record(chunk_record(models[index], chunk), index, origin, dir, mode, 0u, FAR);
 }
 
 // The nearest voxel hit over the visible Models. A ray inside glass stays with the Model it is in and uses the DDA.

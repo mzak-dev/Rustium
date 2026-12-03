@@ -1,9 +1,7 @@
 //! The Settings modal: sections on the left, rows of controls on the right. Changes apply immediately.
 
 use egui::load::SizedTexture;
-use egui::{
-    Color32, ComboBox, Context, DragValue, Id, Key, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, vec2,
-};
+use egui::{Color32, Context, DragValue, Id, Key, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, vec2};
 use rustium_mcp::Permission;
 
 use crate::hud::widgets::{self, Look};
@@ -143,7 +141,7 @@ pub(crate) fn show(ctx: &Context, hud: &mut Hud<'_>) {
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
             let (_, backdrop) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(screen, 0, theme::SCRIM);
+            ui.painter().rect_filled(screen, 0, theme::scrim());
             if backdrop.clicked()
                 || (!hud.ui.keymap_ui.is_capturing() && ui.input(|input| input.key_pressed(Key::Escape)))
             {
@@ -152,8 +150,8 @@ pub(crate) fn show(ctx: &Context, hud: &mut Hud<'_>) {
             ui.painter().rect(
                 card,
                 16,
-                theme::PANEL,
-                Stroke::new(1.0, theme::BORDER),
+                theme::panel(),
+                Stroke::new(1.0, theme::border()),
                 StrokeKind::Inside,
             );
             ui.scope_builder(UiBuilder::new().max_rect(card).sense(Sense::click()), |ui| {
@@ -208,8 +206,8 @@ fn navigation(ui: &mut Ui, hud: &mut Hud<'_>, rect: Rect, current: Section) {
     ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         egui::Frame::new()
-            .fill(theme::FIELD)
-            .stroke(Stroke::new(1.0, theme::FIELD_BORDER))
+            .fill(theme::field())
+            .stroke(Stroke::new(1.0, theme::field_border()))
             .corner_radius(8)
             .inner_margin(egui::Margin::symmetric(8, 6))
             .show(ui, |ui| {
@@ -218,7 +216,7 @@ fn navigation(ui: &mut Ui, hud: &mut Hud<'_>, rect: Rect, current: Section) {
                     Icon::Search.paint(
                         ui.painter(),
                         Rect::from_center_size(icon.center(), vec2(14.0, 14.0)),
-                        theme::SUBTLE,
+                        theme::subtle(),
                     );
                     let hint = hud.tr("settings-search");
                     ui.add(
@@ -261,16 +259,16 @@ fn navigation(ui: &mut Ui, hud: &mut Hud<'_>, rect: Rect, current: Section) {
                 ui.allocate_exact_size(vec2(rect.width(), if tight { 30.0 } else { 36.0 }), Sense::click());
             let selected = section == current;
             let fill = if selected {
-                theme::ACTIVE
+                theme::active()
             } else if response.hovered() {
-                theme::HOVER
+                theme::hover()
             } else {
                 Color32::TRANSPARENT
             };
             let color = if selected || response.hovered() {
                 Color32::WHITE
             } else {
-                theme::MUTED
+                theme::muted()
             };
             ui.painter().rect_filled(row, 8, fill);
             section.icon().paint(
@@ -305,14 +303,14 @@ fn navigation(ui: &mut Ui, hud: &mut Hud<'_>, rect: Rect, current: Section) {
             egui::Align2::LEFT_CENTER,
             hud.tr("app-name"),
             theme::bold(13.0),
-            theme::TEXT,
+            theme::text(),
         );
         ui.painter().text(
             logo.right_top() + vec2(10.0, 24.0),
             egui::Align2::LEFT_CENTER,
             env!("CARGO_PKG_VERSION"),
             egui::FontId::monospace(10.0),
-            theme::SUBTLE,
+            theme::subtle(),
         );
     });
 }
@@ -335,7 +333,7 @@ fn body(ui: &mut Ui, hud: &mut Hud<'_>, rect: Rect, section: Section, compact: b
                     egui::Label::new(
                         RichText::new(hud.tr(&format!("{}-description", section.title_key())))
                             .size(12.0)
-                            .color(theme::MUTED),
+                            .color(theme::muted()),
                     )
                     .truncate(),
                 );
@@ -396,7 +394,7 @@ fn body(ui: &mut Ui, hud: &mut Hud<'_>, rect: Rect, section: Section, compact: b
                     ui.label(
                         RichText::new(hud.tr("settings-apply-now"))
                             .size(11.0)
-                            .color(theme::SUBTLE),
+                            .color(theme::subtle()),
                     );
                 }
             });
@@ -419,7 +417,7 @@ pub(crate) fn row(ui: &mut Ui, label: &str, hint: Option<&str>, control: impl Fn
 
     let painter = ui.painter().clone();
     let text_at = |wrap: f32| {
-        let label_galley = painter.layout(label.to_owned(), egui::FontId::proportional(13.0), theme::TEXT, wrap);
+        let label_galley = painter.layout(label.to_owned(), egui::FontId::proportional(13.0), theme::text(), wrap);
         let hint_galley =
             hint.map(|hint| painter.layout(hint.to_owned(), egui::FontId::proportional(11.0), HINT, wrap));
         let height = label_galley.size().y + hint_galley.as_ref().map_or(0.0, |galley| galley.size().y + 2.0);
@@ -482,7 +480,7 @@ pub(crate) fn row(ui: &mut Ui, label: &str, hint: Option<&str>, control: impl Fn
     }
     let label_height = label_galley.size().y;
     ui.painter()
-        .galley(egui::pos2(area.left(), top), label_galley, theme::TEXT);
+        .galley(egui::pos2(area.left(), top), label_galley, theme::text());
     if let Some(galley) = hint_galley {
         ui.painter()
             .galley(egui::pos2(area.left(), top + label_height + 2.0), galley, HINT);
@@ -504,8 +502,8 @@ fn trimmed(value: f64) -> String {
 /// A bordered, right-aligned monospace number field like the mockup's value inputs.
 pub(crate) fn number_field(ui: &mut Ui, drag: DragValue<'_>) {
     egui::Frame::new()
-        .fill(theme::FIELD)
-        .stroke(Stroke::new(1.0, theme::FIELD_BORDER))
+        .fill(theme::field())
+        .stroke(Stroke::new(1.0, theme::field_border()))
         .corner_radius(8)
         .inner_margin(egui::Margin::symmetric(10, 0))
         .show(ui, |ui| {
@@ -536,14 +534,8 @@ fn general(ui: &mut Ui, hud: &mut Hud<'_>) {
             Language::English => i18n.tr("language-english"),
             Language::Polish => i18n.tr("language-polish"),
         };
-        ComboBox::from_id_salt("language")
-            .selected_text(name(settings.language))
-            .width(170.0)
-            .show_ui(ui, |ui| {
-                for language in [Language::English, Language::Polish] {
-                    ui.selectable_value(&mut settings.language, language, name(language));
-                }
-            });
+        let options = [Language::English, Language::Polish].map(|language| (language, name(language)));
+        widgets::select::select(ui, &mut settings.language, &options);
     });
     row(ui, &i18n.tr("setting-start-screen"), None, |ui| {
         widgets::switch(ui, &mut settings.show_start_screen, true);
@@ -592,6 +584,21 @@ fn interface(ui: &mut Ui, hud: &mut Hud<'_>) {
     let settings: &mut Settings = hud.settings;
     row(
         ui,
+        &i18n.tr("setting-theme"),
+        Some(&i18n.tr("setting-theme-hint")),
+        |ui| {
+            widgets::segmented(
+                ui,
+                &mut settings.theme,
+                &crate::theme::Theme::ALL.map(|theme| (theme, i18n.tr(theme.message_key()))),
+                true,
+            );
+        },
+    );
+    colour_inputs(ui, i18n, settings);
+    theme_preview(ui);
+    row(
+        ui,
         &i18n.tr("setting-accent"),
         Some(&i18n.tr("setting-accent-hint")),
         |ui| {
@@ -603,10 +610,11 @@ fn interface(ui: &mut Ui, hud: &mut Hud<'_>) {
                     .circle_filled(rect.center(), 11.0 * scale, theme::accent(accent));
                 if settings.accent == accent {
                     ui.painter()
-                        .circle_stroke(rect.center(), 13.0, Stroke::new(2.0, Color32::WHITE));
+                        .circle_stroke(rect.center(), 13.0, Stroke::new(2.0, theme::text_strong()));
                 }
                 if response.on_hover_text(i18n.tr(accent.message_key())).clicked() {
                     settings.accent = accent;
+                    settings.accent_hue = None;
                 }
             }
         },
@@ -677,6 +685,71 @@ fn interface(ui: &mut Ui, hud: &mut Hud<'_>) {
     });
 }
 
+/// A strip of the colours the current theme paints with, so a change of hue, tint or contrast shows at once.
+fn theme_preview(ui: &mut Ui) {
+    let swatches = [
+        crate::theme::viewport(),
+        crate::theme::panel_solid(),
+        crate::theme::raised(),
+        crate::theme::field(),
+        crate::theme::accent_color(),
+        crate::theme::text(),
+    ];
+    ui.horizontal(|ui| {
+        for colour in swatches {
+            let (rect, _) = ui.allocate_exact_size(vec2(34.0, 22.0), Sense::hover());
+            ui.painter().rect(
+                rect,
+                crate::theme::metrics::RADIUS_BADGE,
+                colour,
+                Stroke::new(1.0, crate::theme::border()),
+                StrokeKind::Inside,
+            );
+        }
+    });
+}
+
+/// Base colour (hue and tint of every grey), accent hue and contrast: the three inputs the DS derives each theme from.
+fn colour_inputs(ui: &mut Ui, i18n: &crate::i18n::I18n, settings: &mut Settings) {
+    let defaults = crate::theme::default_inputs(settings.theme);
+    let slider = |ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, suffix: &str| -> egui::Response {
+        crate::hud::widgets::slider::slider(ui, value, range, 1.0, 168.0, suffix)
+    };
+    row(ui, &i18n.tr("setting-base-hue"), None, |ui| {
+        let mut hue = settings.base_hue.unwrap_or(defaults.base_hue);
+        if slider(ui, &mut hue, 0.0..=360.0, "°").changed() {
+            settings.base_hue = Some(hue);
+        }
+    });
+    row(
+        ui,
+        &i18n.tr("setting-base-tint"),
+        Some(&i18n.tr("setting-base-tint-hint")),
+        |ui| {
+            let mut tint = settings.base_chroma.unwrap_or(defaults.base_chroma) / crate::theme::MAX_BASE_CHROMA * 100.0;
+            if slider(ui, &mut tint, 0.0..=100.0, "%").changed() {
+                settings.base_chroma = Some(tint / 100.0 * crate::theme::MAX_BASE_CHROMA);
+            }
+        },
+    );
+    row(ui, &i18n.tr("setting-accent-hue"), None, |ui| {
+        let mut hue = settings
+            .accent_hue
+            .unwrap_or(crate::theme::accent_preset(settings.accent.preset_index()).1);
+        if slider(ui, &mut hue, 0.0..=360.0, "°").changed() {
+            settings.accent_hue = Some(hue);
+        }
+    });
+    row(
+        ui,
+        &i18n.tr("setting-contrast"),
+        Some(&i18n.tr("setting-contrast-hint")),
+        |ui| {
+            slider(ui, &mut settings.contrast, 0.0..=100.0, "");
+        },
+    );
+}
+
 /// The Edit animation list and, under it, a small scene that plays the animation under the pointer in the list (or
 /// the chosen one). Only Motion Full plays the chosen animation, so the list is greyed out otherwise.
 fn edit_animation(ui: &mut Ui, i18n: &crate::i18n::I18n, settings: &mut Settings) {
@@ -689,21 +762,8 @@ fn edit_animation(ui: &mut Ui, i18n: &crate::i18n::I18n, settings: &mut Settings
     let mut hovered = None;
     row(ui, &i18n.tr("setting-edit-animation"), hint.as_deref(), |ui| {
         ui.add_enabled_ui(full, |ui| {
-            egui::ComboBox::from_id_salt("edit-animation")
-                .width(150.0)
-                .selected_text(i18n.tr(settings.edit_animation.message_key()))
-                .show_ui(ui, |ui| {
-                    for animation in EditAnimation::ALL {
-                        let response = ui.selectable_value(
-                            &mut settings.edit_animation,
-                            animation,
-                            i18n.tr(animation.message_key()),
-                        );
-                        if response.hovered() {
-                            hovered = Some(animation);
-                        }
-                    }
-                });
+            let options = EditAnimation::ALL.map(|animation| (animation, i18n.tr(animation.message_key())));
+            widgets::select::select_previewing(ui, &mut settings.edit_animation, &options, &mut hovered);
         });
     });
     let shown = crate::edit_anim::effective(settings.motion, hovered.unwrap_or(settings.edit_animation));
@@ -738,9 +798,7 @@ fn viewport(ui: &mut Ui, hud: &mut Hud<'_>) {
         },
     );
     row(ui, &i18n.tr("setting-background"), None, |ui| {
-        let [r, g, b] = settings.background;
-        ui.label(widgets::mono(format!("#{r:02X}{g:02X}{b:02X}"), 12.0));
-        ui.color_edit_button_srgb(&mut settings.background);
+        widgets::color_field::color_field(ui, "setting-background-hex", &mut settings.background);
     });
     row(ui, &i18n.tr("setting-ground-grid"), None, |ui| {
         widgets::switch(ui, &mut settings.show_grid, true);
@@ -782,7 +840,6 @@ fn input(ui: &mut Ui, hud: &mut Hud<'_>) {
 
 fn performance(ui: &mut Ui, hud: &mut Hud<'_>) {
     let i18n = hud.i18n;
-    let adapter = hud.adapter_name;
     let adapters = hud.adapters;
     let settings: &mut Settings = hud.settings;
     let backends: Vec<(Backend, String)> = rustium_render::selectable_backends(adapters)
@@ -818,18 +875,23 @@ fn performance(ui: &mut Ui, hud: &mut Hud<'_>) {
             Some(&i18n.tr("settings-restart")),
             |ui| {
                 let automatic = i18n.tr("backend-automatic");
-                let shown = settings.gpu_adapter.clone().unwrap_or_else(|| automatic.clone());
-                ComboBox::from_id_salt("gpu-device")
-                    .selected_text(shown)
-                    .width(220.0)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut settings.gpu_adapter, None, automatic);
-                        for name in &devices {
-                            ui.selectable_value(&mut settings.gpu_adapter, Some((*name).to_owned()), *name);
-                        }
-                    })
-                    .response
-                    .on_hover_text(format!("{}: {adapter}", i18n.tr("setting-device-current")));
+                // Index 0 is Automatic; the devices follow in the order of the list.
+                let mut options = vec![(0_usize, automatic)];
+                options.extend(
+                    devices
+                        .iter()
+                        .enumerate()
+                        .map(|(index, name)| (index + 1, (*name).to_owned())),
+                );
+                let mut chosen = settings
+                    .gpu_adapter
+                    .as_ref()
+                    .and_then(|name| devices.iter().position(|device| device == name))
+                    .map_or(0, |index| index + 1);
+                let changed = ui.scope(|ui| widgets::select::select(ui, &mut chosen, &options)).inner;
+                if changed {
+                    settings.gpu_adapter = chosen.checked_sub(1).map(|index| devices[index].to_owned());
+                }
             },
         );
         row(
@@ -860,10 +922,7 @@ fn performance(ui: &mut Ui, hud: &mut Hud<'_>) {
             Some(&i18n.tr("setting-pt-device-hint")),
             |ui| {
                 ui.add_enabled_ui(false, |ui| {
-                    ComboBox::from_id_salt("pt-device")
-                        .selected_text(i18n.tr("pt-device-same"))
-                        .width(220.0)
-                        .show_ui(ui, |_| {});
+                    widgets::select::select(ui, &mut 0_u8, &[(0_u8, i18n.tr("pt-device-same"))]);
                 })
                 .response
                 .on_disabled_hover_text(i18n.tr("setting-pt-device-hint"));
@@ -897,19 +956,14 @@ fn performance(ui: &mut Ui, hud: &mut Hud<'_>) {
             FrameLimit::Fps144 => "144 FPS".to_owned(),
             FrameLimit::Unlimited => i18n.tr("frame-limit-unlimited"),
         };
-        ComboBox::from_id_salt("frame-limit")
-            .selected_text(name(settings.frame_limit))
-            .width(170.0)
-            .show_ui(ui, |ui| {
-                for limit in [
-                    FrameLimit::MatchDisplay,
-                    FrameLimit::Fps60,
-                    FrameLimit::Fps144,
-                    FrameLimit::Unlimited,
-                ] {
-                    ui.selectable_value(&mut settings.frame_limit, limit, name(limit));
-                }
-            });
+        let options = [
+            FrameLimit::MatchDisplay,
+            FrameLimit::Fps60,
+            FrameLimit::Fps144,
+            FrameLimit::Unlimited,
+        ]
+        .map(|limit| (limit, name(limit)));
+        widgets::select::select(ui, &mut settings.frame_limit, &options);
     });
 }
 
@@ -952,7 +1006,7 @@ fn mcp(ui: &mut Ui, hud: &mut Hud<'_>) {
     ui.label(
         RichText::new(i18n.tr("mcp-allowed-tools").to_uppercase())
             .size(10.0)
-            .color(theme::SUBTLE),
+            .color(theme::subtle()),
     );
     ui.add_space(2.0);
     // Two columns of compact rows, like the mockup, so the client setup row stays on screen.

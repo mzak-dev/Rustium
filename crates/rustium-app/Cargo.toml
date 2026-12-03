@@ -15,6 +15,10 @@ path = "src/lib.rs"
 name = "rustium"
 path = "src/main.rs"
 
+[features]
+# Finished renders use Intel Open Image Denoise when its library is installed (see rustium-render).
+oidn = ["rustium-render/oidn"]
+
 [dependencies]
 color-eyre.workspace = true
 crossbeam-channel.workspace = true

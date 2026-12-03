@@ -12,6 +12,7 @@ use rustium_core::{
 use super::effects_canvas::{self, Target};
 use super::{Glass, Hud, Toast, effects_bars, widgets};
 use crate::keymap::Action;
+use crate::settings::Motion;
 use crate::theme;
 
 /// The Tool picked in the left island. Add node, Frame and Fit are one-shot actions and not Tools.
@@ -765,82 +766,78 @@ fn add_popup(ctx: &Context, hud: &mut Hud<'_>) {
     popup.selected = popup.selected.min(kinds.len().saturating_sub(1));
     let mut chosen = None;
     let mut keep = true;
-    let response = egui::Area::new(Id::unique("effects-add-popup"))
-        .order(Order::Foreground)
-        .fixed_pos(popup.at)
-        .constrain(true)
-        .show(ctx, |ui| {
-            theme::island().fill(theme::PANEL_SOLID).inner_margin(8).show(ui, |ui| {
-                ui.set_width(230.0);
-                let edit = ui.add(
-                    egui::TextEdit::singleline(&mut popup.query)
-                        .hint_text(hud.tr("search-nodes"))
-                        .desired_width(f32::INFINITY),
+    let seconds = if hud.settings.motion == Motion::Off { 0.0 } else { 0.15 };
+    let at = popup.at;
+    let shown = widgets::popover::popover(ctx, "effects-add-popup", true, seconds, at, Align2::LEFT_TOP, |ui| {
+        ui.set_width(230.0);
+        let edit = ui.add(
+            egui::TextEdit::singleline(&mut popup.query)
+                .hint_text(hud.tr("search-nodes"))
+                .desired_width(f32::INFINITY),
+        );
+        if popup.fresh {
+            edit.request_focus();
+            popup.fresh = false;
+        }
+        if edit.changed() {
+            popup.selected = 0;
+        }
+        let (down, up) = ui.input(|input| (input.key_pressed(Key::ArrowDown), input.key_pressed(Key::ArrowUp)));
+        if down && popup.selected + 1 < kinds.len() {
+            popup.selected += 1;
+        }
+        if up {
+            popup.selected = popup.selected.saturating_sub(1);
+        }
+        ui.add_space(4.0);
+        if kinds.is_empty() {
+            ui.label(widgets::muted(hud.tr("search-no-results")).size(11.0));
+        }
+        egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+            for (category, members) in library_groups(&kinds) {
+                ui.label(
+                    egui::RichText::new(category_label(hud, category).to_uppercase())
+                        .color(theme::subtle())
+                        .size(10.0),
                 );
-                if popup.fresh {
-                    edit.request_focus();
-                    popup.fresh = false;
-                }
-                if edit.changed() {
-                    popup.selected = 0;
-                }
-                let (down, up) = ui.input(|input| (input.key_pressed(Key::ArrowDown), input.key_pressed(Key::ArrowUp)));
-                if down && popup.selected + 1 < kinds.len() {
-                    popup.selected += 1;
-                }
-                if up {
-                    popup.selected = popup.selected.saturating_sub(1);
-                }
-                ui.add_space(4.0);
-                if kinds.is_empty() {
-                    ui.label(widgets::muted(hud.tr("search-no-results")).size(11.0));
-                }
-                egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                    for (category, members) in library_groups(&kinds) {
-                        ui.label(
-                            egui::RichText::new(category_label(hud, category).to_uppercase())
-                                .color(theme::SUBTLE)
-                                .size(10.0),
-                        );
-                        for kind in members {
-                            let picked = kinds.get(popup.selected) == Some(&kind);
-                            let row = library_row(ui, hud, kind);
-                            if picked {
-                                ui.painter().rect_stroke(
-                                    row.rect,
-                                    7,
-                                    Stroke::new(1.0, theme::BORDER),
-                                    StrokeKind::Inside,
-                                );
-                                if down || up {
-                                    row.scroll_to_me(None);
-                                }
-                            }
-                            if row.clicked() {
-                                chosen = Some(kind);
-                            }
+                for kind in members {
+                    let picked = kinds.get(popup.selected) == Some(&kind);
+                    let row = library_row(ui, hud, kind);
+                    if picked {
+                        ui.painter()
+                            .rect_stroke(row.rect, 7, Stroke::new(1.0, theme::border()), StrokeKind::Inside);
+                        if down || up {
+                            row.scroll_to_me(None);
                         }
                     }
-                });
-                if ui.input(|input| input.key_pressed(Key::Enter)) {
-                    // Enter with nothing to add closes the popup instead of leaving it without focus.
-                    chosen = chosen.or_else(|| kinds.get(popup.selected).copied());
-                    keep &= chosen.is_some();
+                    if row.clicked() {
+                        chosen = Some(kind);
+                    }
                 }
-                if ui.input(|input| input.key_pressed(Key::Escape)) {
-                    keep = false;
-                }
-            });
+            }
         });
+        if ui.input(|input| input.key_pressed(Key::Enter)) {
+            // Enter with nothing to add closes the popup instead of leaving it without focus.
+            chosen = chosen.or_else(|| kinds.get(popup.selected).copied());
+            keep &= chosen.is_some();
+        }
+        if ui.input(|input| input.key_pressed(Key::Escape)) {
+            keep = false;
+        }
+    });
+    if shown.escaped {
+        keep = false;
+    }
+    let rect = shown.rect.unwrap_or(Rect::NOTHING);
     hud.glass.push(Glass {
-        rect: response.response.rect,
+        rect,
         radius: f32::from(theme::ISLAND_RADIUS),
     });
     let outside = !opened_now
         && ctx.input(|input| input.pointer.any_pressed())
         && ctx
             .input(|input| input.pointer.interact_pos())
-            .is_some_and(|position| !response.response.rect.contains(position));
+            .is_some_and(|position| !rect.contains(position));
     if let Some(kind) = chosen {
         let at = to_graph(hud, popup.at);
         add_node(hud, kind, at);
@@ -854,7 +851,7 @@ pub(crate) fn library_row(ui: &mut egui::Ui, hud: &Hud<'_>, kind: GraphNodeKind)
     let spec = kind.spec();
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), egui::Sense::click_and_drag());
     if response.hovered() {
-        ui.painter().rect_filled(rect, 7, theme::HOVER);
+        ui.painter().rect_filled(rect, 7, theme::hover());
     }
     let dot = Rect::from_center_size(rect.left_center() + vec2(14.0, 0.0), Vec2::splat(8.0));
     ui.painter().rect_filled(dot, 2, rgb(spec.category.dot_color()));
@@ -866,7 +863,7 @@ pub(crate) fn library_row(ui: &mut egui::Ui, hud: &Hud<'_>, kind: GraphNodeKind)
         if response.hovered() {
             Color32::WHITE
         } else {
-            theme::SOFT
+            theme::soft()
         },
     );
     response.on_hover_text(kind_description(hud, kind))
@@ -942,17 +939,20 @@ fn color_popup(ctx: &Context, hud: &mut Hud<'_>) {
         return;
     };
     let mut color = unit_color(current_color);
-    let response = egui::Area::new(Id::unique("effects-color-popup"))
-        .order(Order::Foreground)
-        .fixed_pos(at)
-        .constrain(true)
-        .show(ctx, |ui| {
-            theme::island().fill(theme::PANEL_SOLID).inner_margin(8).show(ui, |ui| {
-                color_picker(ui, &mut color);
-            });
-        });
+    let shown = widgets::popover::popover(
+        ctx,
+        "effects-color-popup",
+        true,
+        if hud.settings.motion == Motion::Off { 0.0 } else { 0.15 },
+        at,
+        egui::Align2::LEFT_TOP,
+        |ui| {
+            color_picker(ui, &mut color);
+        },
+    );
+    let rect = shown.rect.unwrap_or(Rect::NOTHING);
     hud.glass.push(Glass {
-        rect: response.response.rect,
+        rect,
         radius: f32::from(theme::ISLAND_RADIUS),
     });
     let picked = [color.r(), color.g(), color.b()];
@@ -965,8 +965,8 @@ fn color_popup(ctx: &Context, hud: &mut Hud<'_>) {
         && ctx.input(|input| input.pointer.any_pressed())
         && ctx
             .input(|input| input.pointer.interact_pos())
-            .is_some_and(|position| !response.response.rect.contains(position));
-    if outside || ctx.input(|input| input.key_pressed(Key::Escape)) {
+            .is_some_and(|position| !rect.contains(position));
+    if outside || shown.escaped {
         hud.ui.effects.color_popup = None;
         hud.editor.finish_material_edit();
     }
@@ -1094,10 +1094,11 @@ pub(crate) fn color_picker(ui: &mut Ui, color: &mut Color32) -> bool {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.label(widgets::muted("HEX").size(11.0));
-        let shown = format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b());
+        let shown = widgets::color_field::to_hex([color.r(), color.g(), color.b()]);
         if let Some(text) = widgets::text_field(ui, egui::IdSalt::new("hud-picker-hex"), &shown, true, None, 84.0)
-            && let Some(parsed) = parse_hex(&text)
+            && let Some(parsed) = widgets::color_field::parse_hex(&text)
         {
+            let parsed = Color32::from_rgb(parsed[0], parsed[1], parsed[2]);
             *color = parsed;
             hsva = Hsva::from(parsed);
             changed = true;
@@ -1105,15 +1106,4 @@ pub(crate) fn color_picker(ui: &mut Ui, color: &mut Color32) -> bool {
     });
     ui.data_mut(|data| data.insert_temp(state_id, hsva));
     changed
-}
-
-/// `#RRGGBB` or `RRGGBB` as a color.
-fn parse_hex(text: &str) -> Option<Color32> {
-    let digits = text.trim().trim_start_matches('#');
-    if digits.len() != 6 {
-        return None;
-    }
-    let value = u32::from_str_radix(digits, 16).ok()?;
-    let [_, r, g, b] = value.to_be_bytes();
-    Some(Color32::from_rgb(r, g, b))
 }

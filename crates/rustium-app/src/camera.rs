@@ -181,6 +181,34 @@ impl OrbitCamera {
         self.pitch = pitch;
     }
 
+    /// The face the camera looks straight at, if it is aligned to one (as after a click on the `ViewCube`).
+    pub(crate) fn aligned_face(&self) -> Option<Face> {
+        const EPS: f32 = 0.02;
+        let near = |a: f32, b: f32| (a - b).rem_euclid(TAU).min((b - a).rem_euclid(TAU)) < EPS;
+        if near(self.pitch, FRAC_PI_2 - 0.01) {
+            return Some(Face::PosY);
+        }
+        if near(self.pitch, -FRAC_PI_2 + 0.01) {
+            return Some(Face::NegY);
+        }
+        if !near(self.pitch, 0.0) {
+            return None;
+        }
+        [
+            (0.0, Face::PosZ),
+            (std::f32::consts::PI, Face::NegZ),
+            (FRAC_PI_2, Face::PosX),
+            (3.0 * FRAC_PI_2, Face::NegX),
+        ]
+        .into_iter()
+        .find_map(|(yaw, face)| near(self.yaw, yaw).then_some(face))
+    }
+
+    /// Turns the view around the target by `radians` (positive is counter-clockwise seen from above).
+    pub(crate) fn turn(&mut self, radians: f32) {
+        self.yaw = (self.yaw + radians).rem_euclid(TAU);
+    }
+
     /// Centres the camera on `volume`, or on the origin for an empty Scene.
     pub(crate) fn frame(&mut self, volume: Option<Volume>) {
         let Some(volume) = volume else {
@@ -201,6 +229,21 @@ impl OrbitCamera {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn snapping_to_a_face_is_recognised_and_turning_leaves_it() {
+        let mut camera = OrbitCamera::default();
+        assert_eq!(camera.aligned_face(), None);
+        for face in [Face::PosX, Face::NegX, Face::PosZ, Face::NegZ, Face::PosY, Face::NegY] {
+            camera.snap(face);
+            assert_eq!(camera.aligned_face(), Some(face), "{face:?}");
+        }
+        camera.snap(Face::PosZ);
+        camera.turn(std::f32::consts::FRAC_PI_4);
+        assert_eq!(camera.aligned_face(), None);
+        camera.turn(std::f32::consts::FRAC_PI_4);
+        assert_eq!(camera.aligned_face(), Some(Face::PosX));
+    }
+
     use super::*;
 
     #[test]

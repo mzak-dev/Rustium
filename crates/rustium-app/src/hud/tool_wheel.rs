@@ -27,6 +27,10 @@ pub(super) enum WheelItem {
 pub(super) fn items(mode: Mode) -> Vec<WheelItem> {
     match mode {
         Mode::Model => Tool::ALL.into_iter().map(WheelItem::Model).collect(),
+        Mode::World => [Tool::SelectBox, Tool::Move]
+            .into_iter()
+            .map(WheelItem::Model)
+            .collect(),
         Mode::Render => RenderTool::ALL.into_iter().map(WheelItem::Render).collect(),
         Mode::Effects => (0..TOOLS.len()).map(WheelItem::Graph).collect(),
     }
@@ -90,18 +94,18 @@ pub(super) fn show(ctx: &Context, hud: &mut Hud<'_>, centre: Pos2) {
         .show(ctx, |ui| {
             let (_, _) = ui.allocate_exact_size(vec2(margin * 2.0, margin * 2.0), Sense::hover());
             ui.painter()
-                .circle_filled(centre, WHEEL_RADIUS + WHEEL_BUTTON / 2.0 + 8.0, theme::PANEL);
+                .circle_filled(centre, WHEEL_RADIUS + WHEEL_BUTTON / 2.0 + 8.0, theme::panel());
             ui.painter().circle_stroke(
                 centre,
                 WHEEL_RADIUS + WHEEL_BUTTON / 2.0 + 8.0,
-                Stroke::new(1.0, theme::BORDER),
+                Stroke::new(1.0, theme::border()),
             );
             ui.painter().text(
                 centre,
                 Align2::CENTER_CENTER,
                 active_name,
                 theme::bold(12.0),
-                theme::TEXT,
+                theme::text(),
             );
             for (index, item) in items.iter().enumerate() {
                 let Some((icon, key, active)) = describe(hud, *item) else {

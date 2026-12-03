@@ -7,6 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# Intel Open Image Denoise for finished renders. The library is not linked: it is loaded at run time when present,
+# so the feature needs no SDK to build and a missing library only means the built-in denoiser stays in use.
+oidn = ["dep:libloading"]
+
 [dependencies]
 bytemuck.workspace = true
 glam.workspace = true
@@ -20,6 +25,7 @@ wgpu.workspace = true
 # Blocking on the GPU (error scopes, readbacks) is native only: a browser answers those promises only after the
 # frame yields, so the web build waits for them with `wasm-bindgen-futures` instead.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+libloading = { workspace = true, optional = true }
 pollster.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

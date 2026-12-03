@@ -16,6 +16,7 @@ fn pass_key(pass: RenderPass) -> &'static str {
         RenderPass::Albedo => "pass-albedo",
         RenderPass::Normal => "pass-normal",
         RenderPass::Depth => "pass-depth",
+        RenderPass::Steps => "pass-steps",
     }
 }
 
@@ -24,7 +25,7 @@ pub(crate) fn show(ctx: &Context, hud: &mut Hud<'_>) {
         ctx,
         hud,
         "top-right",
-        Place::Anchor(Align2::RIGHT_TOP, vec2(-MARGIN, MARGIN)),
+        Place::Anchor(Align2::RIGHT_TOP, vec2(-MARGIN, MARGIN + super::TITLE_HEIGHT)),
         Intro {
             delay: 0.12,
             from: vec2(0.0, -16.0),
@@ -34,6 +35,18 @@ pub(crate) fn show(ctx: &Context, hud: &mut Hud<'_>) {
             ui.set_height(TOP_BAR_HEIGHT - 8.0);
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
+                if widgets::icon_button(ui, Icon::Search, 32.0, Look::Plain, true)
+                    .on_hover_text(format!(
+                        "{}{}",
+                        hud.tr("command-palette"),
+                        hud.settings.keymap.hint(Action::CommandPalette)
+                    ))
+                    .clicked()
+                {
+                    hud.ui.command_palette = Some(super::command_palette::CommandPalette::default());
+                }
+                export_menu(ui, hud);
+                widgets::divider(ui, 32.0);
                 let can_undo = hud.editor.history.can_undo();
                 let can_redo = hud.editor.history.can_redo();
                 if widgets::icon_button(ui, Icon::Undo, 32.0, Look::Plain, can_undo)
@@ -57,14 +70,11 @@ pub(crate) fn show(ctx: &Context, hud: &mut Hud<'_>) {
                     {
                         hud.ui.render.guides = !hud.ui.render.guides;
                     }
-                    let pass_name = hud.tr(pass_key(hud.ui.render.pass));
-                    let pass_button = widgets::dropdown_button(ui, &pass_name).on_hover_text(hud.tr("view-pass"));
-                    egui::Popup::menu(&pass_button).show(|ui| {
-                        ui.set_min_width(140.0);
-                        for pass in RenderPass::ALL {
-                            ui.selectable_value(&mut hud.ui.render.pass, pass, hud.i18n.tr(pass_key(pass)));
-                        }
-                    });
+                    let pass_options: Vec<(RenderPass, String)> = RenderPass::ALL
+                        .iter()
+                        .map(|pass| (*pass, hud.tr(pass_key(*pass))))
+                        .collect();
+                    widgets::select::select(ui, &mut hud.ui.render.pass, &pass_options);
                 } else if hud.ui.mode == Mode::Effects {
                     let look = if hud.ui.effects.snap { Look::On } else { Look::Plain };
                     if widgets::icon_button(ui, Icon::Grid, 32.0, look, true)
@@ -83,45 +93,58 @@ pub(crate) fn show(ctx: &Context, hud: &mut Hud<'_>) {
                         hud.send(AppCommand::SettingsChanged);
                     }
                     let shading = widgets::dropdown_button(ui, &hud.tr("shading-shaded"));
+                    let options = [
+                        (None, hud.tr("shading-shaded")),
+                        (Some(Projection::Perspective), hud.tr("projection-perspective")),
+                        (Some(Projection::Orthographic), hud.tr("projection-orthographic")),
+                    ];
+                    let items: Vec<widgets::menu::Item> = options
+                        .iter()
+                        .map(|(projection, label)| match projection {
+                            None => widgets::menu::Item::new(label.clone()).selected(true).divider(),
+                            Some(projection) => {
+                                widgets::menu::Item::new(label.clone()).selected(hud.camera.projection == *projection)
+                            }
+                        })
+                        .collect();
                     egui::Popup::menu(&shading).show(|ui| {
                         ui.set_min_width(170.0);
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        let _ = widgets::menu_row(ui, &hud.tr("shading-shaded"), true);
-                        ui.separator();
-                        for (projection, key) in [
-                            (Projection::Perspective, "projection-perspective"),
-                            (Projection::Orthographic, "projection-orthographic"),
-                        ] {
-                            let selected = hud.camera.projection == projection;
-                            if widgets::menu_row(ui, &hud.i18n.tr(key), selected).clicked() {
+                        if let Some(picked) = widgets::menu::show(ui, egui::Id::unique("shading-menu"), &items) {
+                            if let Some(projection) = options[picked].0 {
                                 hud.camera.projection = projection;
                             }
+                            ui.close();
                         }
                     });
                 }
-                // In the browser the page is the window: the tab has its own buttons.
-                if crate::DESKTOP {
-                    widgets::divider(ui, 32.0);
-                    if widgets::icon_button(ui, Icon::Minimize, 32.0, Look::Plain, true)
-                        .on_hover_text(hud.tr("window-minimize"))
-                        .clicked()
-                    {
-                        hud.send(AppCommand::Minimize);
-                    }
-                    let maximize = widgets::icon_button(ui, Icon::Maximize, 32.0, Look::Plain, true)
-                        .on_hover_text(hud.tr("window-maximize"));
-                    hud.ui.maximize_button = Some(maximize.rect);
-                    if maximize.clicked() {
-                        hud.send(AppCommand::ToggleMaximize);
-                    }
-                    if widgets::icon_button(ui, Icon::Close, 32.0, Look::Plain, true)
-                        .on_hover_text(hud.tr("window-close"))
-                        .clicked()
-                    {
-                        hud.send(AppCommand::Quit);
-                    }
+                widgets::divider(ui, 32.0);
+                if widgets::icon_button(ui, Icon::Settings, 32.0, Look::Plain, true)
+                    .on_hover_text(hud.tr("menu-settings"))
+                    .clicked()
+                {
+                    hud.ui.settings_section = Some(crate::settings_window::Section::General);
                 }
             });
         },
     );
+}
+
+/// "Export ▾": the two export formats.
+fn export_menu(ui: &mut egui::Ui, hud: &mut Hud<'_>) {
+    let button = widgets::dropdown_button(ui, &hud.tr("export"));
+    let rows: [(String, fn() -> AppCommand); 2] = [
+        (hud.tr("menu-export-vox"), || AppCommand::ExportVox),
+        (hud.tr("menu-export-palette"), || AppCommand::ExportPalette),
+    ];
+    let items: Vec<widgets::menu::Item> = rows
+        .iter()
+        .map(|(label, _)| widgets::menu::Item::new(label.clone()))
+        .collect();
+    egui::Popup::menu(&button).show(|ui| {
+        ui.set_min_width(240.0);
+        if let Some(picked) = widgets::menu::show(ui, egui::Id::unique("export-menu"), &items) {
+            hud.send(rows[picked].1());
+            ui.close();
+        }
+    });
 }

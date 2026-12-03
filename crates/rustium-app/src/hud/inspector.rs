@@ -16,13 +16,19 @@ use crate::settings::Motion;
 use crate::settings_window::Section;
 use crate::theme;
 
+/// Space between the Scene and Inspector islands.
+const ISLAND_GAP: f32 = 8.0;
+
 pub(crate) fn show(ctx: &Context, hud: &mut Hud<'_>) {
     let screen = ctx.content_rect();
     let duration = if hud.settings.motion == Motion::Off { 0.0 } else { 0.3 };
     let openness = ctx.animate_bool_with_time(Id::unique("inspector-open"), hud.ui.inspector_open, duration);
-    let top = MARGIN + TOP_BAR_HEIGHT + 10.0;
+    let top = MARGIN + super::TITLE_HEIGHT + TOP_BAR_HEIGHT + 10.0;
     let height = (screen.height() - 2.0 * top).max(200.0);
 
+    // In Model mode the Scene tab is two islands: Scene (the tree) above and Inspector (the selection) below.
+    let split = matches!(hud.ui.mode, Mode::Model | Mode::World) && hud.ui.inspector_tab == InspectorTab::Scene;
+    let scene_height = if split { (height * 0.5).round() } else { height };
     if openness > 0.01 {
         let slide = (1.0 - super::ease_out(openness)) * (INSPECTOR_WIDTH + 16.0);
         let position = egui::pos2(screen.right() - MARGIN - INSPECTOR_WIDTH + slide, top);
@@ -39,7 +45,7 @@ pub(crate) fn show(ctx: &Context, hud: &mut Hud<'_>) {
             |ui, hud| {
                 ui.multiply_opacity(openness);
                 ui.set_width(INSPECTOR_WIDTH);
-                ui.set_height(height);
+                ui.set_height(scene_height);
                 ui.vertical(|ui| {
                     if hud.ui.mode == Mode::Effects {
                         super::effects_inspector::tabs(ui, hud);
@@ -66,6 +72,27 @@ pub(crate) fn show(ctx: &Context, hud: &mut Hud<'_>) {
                 });
             },
         );
+        if split {
+            island(
+                ctx,
+                hud,
+                "inspector-properties",
+                Place::Fixed(position + vec2(0.0, scene_height + ISLAND_GAP)),
+                Intro {
+                    delay: 0.3,
+                    from: vec2(16.0, 0.0),
+                },
+                theme::island().inner_margin(0),
+                |ui, hud| {
+                    ui.multiply_opacity(openness);
+                    ui.set_width(INSPECTOR_WIDTH);
+                    ui.set_height(height - scene_height - ISLAND_GAP);
+                    ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| super::scene_tree::show_properties(ui, hud));
+                },
+            );
+        }
     }
 
     if openness < 0.99 {
@@ -77,9 +104,9 @@ pub(crate) fn show(ctx: &Context, hud: &mut Hud<'_>) {
                 theme::island().inner_margin(0).show(ui, |ui| {
                     let (rect, response) = ui.allocate_exact_size(vec2(36.0, 56.0), Sense::click());
                     let color = if response.hovered() {
-                        egui::Color32::WHITE
+                        theme::text_strong()
                     } else {
-                        theme::SOFT
+                        theme::soft()
                     };
                     Icon::ChevronLeft.paint(ui.painter(), rect.shrink2(vec2(8.0, 18.0)), color);
                     response.on_hover_text(hud.tr("inspector-open"))
@@ -122,11 +149,13 @@ fn render_tabs(ui: &mut egui::Ui, hud: &mut Hud<'_>) {
     });
     let rect = ui.available_rect_before_wrap();
     ui.painter()
-        .hline(rect.x_range(), rect.top(), Stroke::new(1.0, theme::BORDER));
+        .hline(rect.x_range(), rect.top(), Stroke::new(1.0, theme::border()));
 }
 
+/// The header of the Scene island: the open panel (Scene, History or MCP) with a ▾ that switches it, a new-group
+/// button and the collapse button.
 fn tabs(ui: &mut egui::Ui, hud: &mut Hud<'_>) {
-    egui::Frame::new().inner_margin(4).show(ui, |ui| {
+    egui::Frame::new().inner_margin(8).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             let tabs = [
@@ -134,19 +163,35 @@ fn tabs(ui: &mut egui::Ui, hud: &mut Hud<'_>) {
                 (InspectorTab::History, "tab-history"),
                 (InspectorTab::Mcp, "tab-mcp"),
             ];
-            for (tab, key) in tabs {
+            let current = tabs
+                .iter()
+                .find(|(tab, _)| *tab == hud.ui.inspector_tab)
+                .map_or("tab-scene", |t| t.1);
+            widgets::text_button(ui, &hud.tr(current), 32.0, Look::On, true);
+            let more = widgets::icon_button(ui, Icon::ChevronDown, 32.0, Look::Plain, true);
+            let choices: Vec<(InspectorTab, &str)> = tabs
+                .iter()
+                .copied()
                 // A page cannot serve MCP.
-                if !crate::DESKTOP && tab == InspectorTab::Mcp {
-                    continue;
+                .filter(|(tab, _)| crate::DESKTOP || *tab != InspectorTab::Mcp)
+                .collect();
+            let items: Vec<widgets::menu::Item> = choices
+                .iter()
+                .map(|(tab, key)| widgets::menu::Item::new(hud.tr(key)).selected(*tab == hud.ui.inspector_tab))
+                .collect();
+            egui::Popup::menu(&more).show(|ui| {
+                ui.set_min_width(150.0);
+                if let Some(picked) = widgets::menu::show(ui, Id::unique("inspector-tab-menu"), &items) {
+                    hud.ui.inspector_tab = choices[picked].0;
+                    ui.close();
                 }
-                let look = if hud.ui.inspector_tab == tab {
-                    Look::On
-                } else {
-                    Look::Plain
-                };
-                if widgets::text_button(ui, &hud.tr(key), 32.0, look, true).clicked() {
-                    hud.ui.inspector_tab = tab;
-                }
+            });
+            if hud.ui.inspector_tab == InspectorTab::Scene
+                && widgets::icon_button(ui, Icon::Folder, 32.0, Look::Plain, true)
+                    .on_hover_text(hud.tr("scene-new-group"))
+                    .clicked()
+            {
+                super::scene_tree::new_group(hud);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::icon_button(ui, Icon::ChevronRight, 32.0, Look::Plain, true)
@@ -160,7 +205,7 @@ fn tabs(ui: &mut egui::Ui, hud: &mut Hud<'_>) {
     });
     let rect = ui.available_rect_before_wrap();
     ui.painter()
-        .hline(rect.x_range(), rect.top(), Stroke::new(1.0, theme::BORDER));
+        .hline(rect.x_range(), rect.top(), Stroke::new(1.0, theme::border()));
 }
 
 fn scene_tab(ui: &mut egui::Ui, hud: &mut Hud<'_>) {
@@ -233,20 +278,20 @@ fn history_tab(ui: &mut egui::Ui, hud: &mut Hud<'_>) {
             let current = target == done.len();
             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
             let fill = if current {
-                theme::ACTIVE
+                theme::active()
             } else if response.hovered() {
-                theme::HOVER
+                theme::hover()
             } else {
                 egui::Color32::TRANSPARENT
             };
             ui.painter().rect_filled(rect, 7, fill);
-            let color = if applied { theme::SOFT } else { theme::DISABLED };
+            let color = if applied { theme::soft() } else { theme::disabled() };
             ui.painter().text(
                 rect.left_center() + vec2(8.0, 0.0),
                 egui::Align2::LEFT_CENTER,
                 target.to_string(),
                 egui::FontId::monospace(10.0),
-                theme::SUBTLE,
+                theme::subtle(),
             );
             ui.painter().text(
                 rect.left_center() + vec2(28.0, 0.0),
@@ -261,7 +306,7 @@ fn history_tab(ui: &mut egui::Ui, hud: &mut Hud<'_>) {
                     egui::Align2::RIGHT_CENTER,
                     hud.tr("history-now"),
                     egui::FontId::monospace(10.0),
-                    theme::SOFT,
+                    theme::soft(),
                 );
             }
             if response.clicked() && !current {
@@ -286,14 +331,14 @@ fn mcp_tab(ui: &mut egui::Ui, hud: &mut Hud<'_>) {
             ui.horizontal(|ui| {
                 let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
                 let dot_color = match status {
-                    McpStatus::Off => theme::DISABLED,
+                    McpStatus::Off => theme::disabled(),
                     McpStatus::Listening(_) => hud.accent(),
-                    McpStatus::Failed(_) => egui::Color32::from_rgb(0xf0, 0x8a, 0x72),
+                    McpStatus::Failed(_) => theme::error(),
                 };
                 ui.painter().circle_filled(dot.center(), 4.0, dot_color);
                 ui.vertical(|ui| {
                     ui.label(RichText::new(hud.tr("mcp-server")).font(theme::bold(12.0)));
-                    ui.label(RichText::new(status.text(hud.i18n)).color(theme::MUTED).size(11.0));
+                    ui.label(RichText::new(status.text(hud.i18n)).color(theme::muted()).size(11.0));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     widgets::switch(ui, &mut hud.settings.mcp.enabled, true);
@@ -301,7 +346,7 @@ fn mcp_tab(ui: &mut egui::Ui, hud: &mut Hud<'_>) {
             });
             if let McpStatus::Failed(message) = &status {
                 ui.add_space(6.0);
-                ui.label(RichText::new(message).color(theme::SUBTLE).size(11.0));
+                ui.label(RichText::new(message).color(theme::subtle()).size(11.0));
             }
             ui.add_space(8.0);
             Grid::new("mcp-connection")
@@ -331,13 +376,13 @@ fn mcp_tab(ui: &mut egui::Ui, hud: &mut Hud<'_>) {
             ui.add_space(10.0);
             ui.label(
                 RichText::new(hud.tr("mcp-allowed-tools").to_uppercase())
-                    .color(theme::SUBTLE)
+                    .color(theme::subtle())
                     .size(10.0),
             );
             for permission in Permission::ALL {
                 ui.horizontal(|ui| {
                     ui.set_height(30.0);
-                    ui.label(RichText::new(hud.tr(permission_key(permission))).color(theme::SOFT));
+                    ui.label(RichText::new(hud.tr(permission_key(permission))).color(theme::soft()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         widgets::switch(ui, hud.settings.mcp.permissions.flag_mut(permission), true);
                     });

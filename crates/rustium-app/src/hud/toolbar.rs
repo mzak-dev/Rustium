@@ -22,13 +22,13 @@ pub(crate) fn show(ctx: &Context, hud: &mut Hud<'_>) {
         |ui, hud| {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.vertical(|ui| {
-                for tool in Tool::ALL {
+                for tool in tools_for(hud.ui.mode) {
                     if tool.starts_group() {
                         let (rect, _) = ui.allocate_exact_size(vec2(44.0, 7.0), egui::Sense::hover());
                         ui.painter().hline(
                             rect.x_range().shrink(8.0),
                             rect.center().y,
-                            Stroke::new(1.0, theme::BORDER),
+                            Stroke::new(1.0, theme::border()),
                         );
                     }
                     let look = if hud.editor.tool == tool {
@@ -36,13 +36,18 @@ pub(crate) fn show(ctx: &Context, hud: &mut Hud<'_>) {
                     } else {
                         Look::Plain
                     };
-                    let response = widgets::icon_button(ui, tool.icon(), 44.0, look, true);
+                    let pop = if hud.settings.motion == crate::settings::Motion::Full {
+                        0.18
+                    } else {
+                        0.0
+                    };
+                    let response = widgets::icon_button_with_pop(ui, tool.icon(), 44.0, look, true, pop);
                     let key = hud.settings.keymap.label(Action::Tool(tool));
                     if hud.settings.shortcut_letters {
                         let color = if look == Look::Accent {
-                            theme::ON_ACCENT
+                            theme::on_accent()
                         } else {
-                            theme::MUTED
+                            theme::muted()
                         };
                         ui.painter().text(
                             response.rect.right_bottom() - vec2(4.0, 3.0),
@@ -74,5 +79,14 @@ fn tip_key(tool: Tool) -> &'static str {
         Tool::Pick => "tip-pick",
         Tool::Move => "tip-move",
         Tool::Measure => "tip-measure",
+    }
+}
+
+/// The Tools shown for a mode: World places whole Models, so it only has Select and Move.
+fn tools_for(mode: super::Mode) -> Vec<Tool> {
+    if mode == super::Mode::World {
+        vec![Tool::SelectBox, Tool::Move]
+    } else {
+        Tool::ALL.to_vec()
     }
 }

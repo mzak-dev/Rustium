@@ -63,19 +63,19 @@ pub(crate) fn show(ctx: &Context, hud: &mut Hud<'_>) {
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
             ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(screen, 0, theme::SCRIM);
+            ui.painter().rect_filled(screen, 0, theme::scrim());
             let card = egui::Rect::from_center_size(screen.center(), vec2(WIDTH, 168.0));
             ui.painter().rect(
                 card,
                 14,
-                theme::PANEL_SOLID,
-                Stroke::new(1.0, theme::BORDER),
+                theme::panel_solid(),
+                Stroke::new(1.0, theme::border()),
                 StrokeKind::Inside,
             );
             ui.scope_builder(UiBuilder::new().max_rect(card.shrink(20.0)), |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
-                ui.label(RichText::new(title).font(theme::bold(16.0)).color(theme::TEXT));
-                ui.label(RichText::new(body).size(12.5).color(theme::MUTED));
+                ui.label(RichText::new(title).font(theme::bold(16.0)).color(theme::text()));
+                ui.label(RichText::new(body).size(12.5).color(theme::muted()));
                 ui.with_layout(Layout::bottom_up(Align::Max), |ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if widgets::text_button(ui, &hud.tr(primary.0), 32.0, Look::Accent, true).clicked() {

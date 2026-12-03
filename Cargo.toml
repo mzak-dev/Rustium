@@ -17,6 +17,7 @@ rust-version = "1.97"
 license = "Apache-2.0"
 
 [workspace.dependencies]
+libloading = "0.8"
 rustium-core = { path = "crates/rustium-core" }
 rustium-render = { path = "crates/rustium-render" }
 rustium-script = { path = "crates/rustium-script" }

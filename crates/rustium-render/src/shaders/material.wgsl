@@ -24,6 +24,7 @@ const COLOR_GRAPH_MASK: u32 = 0xffffu;
 const COLOR_NO_SHADOW: u32 = 0x10000u;
 const COLOR_VOLUMETRIC: u32 = 0x20000u;
 const COLOR_TRANSMISSIVE: u32 = 0x40000u;
+const COLOR_EMITTER: u32 = 524288u; // 1 << 19: sampled as a light by next-event estimation
 
 struct MaterialTable {
     colors: array<ColorEntry, 256>,
@@ -56,7 +57,11 @@ struct Surface {
     ior: f32,
     // Haze inside the voxel: extinction per voxel and the color it scatters.
     volume_density: f32,
+    // The bound on `volume_density` over the voxel, for sampling haze whose density varies.
+    volume_majorant: f32,
     volume_color: vec3<f32>,
+    // Henyey-Greenstein asymmetry of the haze.
+    volume_g: f32,
 };
 
 // Ambient occlusion at the shaded point, 1 = fully open. The caller sets it before `evaluate_material`: the raster

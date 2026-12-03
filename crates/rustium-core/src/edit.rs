@@ -126,6 +126,71 @@ struct GraphChange {
     after: Arc<Graph>,
 }
 
+/// Which of a chunk's six faces have a changed voxel on their outermost layer: bit `2 * axis` for the low face of an
+/// axis, `2 * axis + 1` for the high one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Borders(u8);
+
+impl Borders {
+    /// No border changed: only the chunk itself needs meshing again.
+    pub const NONE: Self = Self(0);
+    /// Every border changed.
+    pub const ALL: Self = Self(0b11_1111);
+
+    /// The borders where `before` and `after` differ; a missing chunk reads as empty.
+    pub fn changed(before: Option<&Chunk>, after: Option<&Chunk>) -> Self {
+        let last = crate::CHUNK_SIZE - 1;
+        let differs = |local| before.and_then(|chunk| chunk.get(local)) != after.and_then(|chunk| chunk.get(local));
+        let mut bits = 0u8;
+        for axis in 0..3usize {
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            for (side, layer) in [(0u8, 0), (1, last)] {
+                let bit = 1 << (2 * axis + usize::from(side));
+                if bits & bit != 0 {
+                    continue;
+                }
+                'layer: for a in 0..=last {
+                    for b in 0..=last {
+                        let mut local = IVec3::ZERO;
+                        local[axis] = layer;
+                        local[u] = a;
+                        local[v] = b;
+                        if differs(local) {
+                            bits |= bit;
+                            break 'layer;
+                        }
+                    }
+                }
+            }
+        }
+        Self(bits)
+    }
+
+    /// Chunk offsets whose meshes read a changed border voxel, not counting the chunk itself.
+    ///
+    /// Every offset is made of the touched directions, at most one per axis, so a change on two borders also reaches
+    /// the edge neighbour between them (ambient occlusion samples diagonally).
+    pub fn neighbour_offsets(self) -> Vec<IVec3> {
+        let options = |axis: usize| -> [i32; 3] {
+            let low = self.0 & (1 << (2 * axis)) != 0;
+            let high = self.0 & (1 << (2 * axis + 1)) != 0;
+            [0, -i32::from(low), i32::from(high)]
+        };
+        let mut offsets = Vec::new();
+        for x in options(0) {
+            for y in options(1) {
+                for z in options(2) {
+                    let offset = IVec3::new(x, y, z);
+                    if offset != IVec3::ZERO && !offsets.contains(&offset) {
+                        offsets.push(offset);
+                    }
+                }
+            }
+        }
+        offsets
+    }
+}
+
 #[derive(Debug, Clone)]
 struct ChunkChange {
     shape: ShapeId,
@@ -232,6 +297,21 @@ impl Edit {
     /// Chunks whose voxels the Edit changed, with the Shape they belong to.
     pub fn changed_chunks(&self) -> impl Iterator<Item = (ShapeId, ChunkCoord)> + '_ {
         self.chunks.iter().map(|change| (change.shape, change.coord))
+    }
+
+    /// Like [`Self::changed_chunks`], with the borders of each chunk where a voxel changed.
+    ///
+    /// The mesh of a chunk reads a one-voxel border from its neighbours (hidden faces, ambient occlusion), so only the
+    /// neighbours next to a changed border voxel need meshing again.
+    pub fn changed_chunk_borders(&self) -> impl Iterator<Item = (ShapeId, ChunkCoord, Borders)> + '_ {
+        self.chunks.iter().map(|change| {
+            let borders = if change.before == change.after {
+                Borders::NONE
+            } else {
+                Borders::changed(change.before.as_deref(), change.after.as_deref())
+            };
+            (change.shape, change.coord, borders)
+        })
     }
 
     /// Whether the Edit changed the node graph (the tree, names, Transforms, flags).
@@ -511,5 +591,38 @@ impl History {
         while self.done.len() > self.limit {
             self.done.pop_front();
         }
+    }
+}
+
+#[cfg(test)]
+mod border_tests {
+    use super::*;
+    use crate::palette::ColorId;
+
+    #[test]
+    fn an_interior_change_touches_no_border() {
+        let mut after = Chunk::empty();
+        after.set(IVec3::new(5, 5, 5), Some(ColorId::FIRST));
+        assert_eq!(Borders::changed(None, Some(&after)), Borders::NONE);
+        assert_eq!(Borders::NONE.neighbour_offsets(), [] as [glam::IVec3; 0]);
+    }
+
+    #[test]
+    fn a_face_voxel_reaches_one_neighbour_and_a_corner_voxel_seven() {
+        let mut face = Chunk::empty();
+        face.set(IVec3::new(0, 7, 7), Some(ColorId::FIRST));
+        let offsets = Borders::changed(None, Some(&face)).neighbour_offsets();
+        assert_eq!(offsets, vec![IVec3::new(-1, 0, 0)]);
+
+        let mut corner = Chunk::empty();
+        corner.set(IVec3::new(31, 31, 31), Some(ColorId::FIRST));
+        assert_eq!(Borders::changed(None, Some(&corner)).neighbour_offsets().len(), 7);
+    }
+
+    #[test]
+    fn an_unchanged_voxel_on_the_border_is_ignored() {
+        let mut chunk = Chunk::empty();
+        chunk.set(IVec3::new(0, 0, 0), Some(ColorId::FIRST));
+        assert_eq!(Borders::changed(Some(&chunk), Some(&chunk.clone())), Borders::NONE);
     }
 }

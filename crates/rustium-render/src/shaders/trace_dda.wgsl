@@ -10,7 +10,8 @@ fn trace_scene_hit(origin: vec3<f32>, dir: vec3<f32>, inside: u32, inside_model:
     }
     var result = miss();
     for (var index = 0u; index < params.options.w; index += 1u) {
-        let candidate = trace_model(index, origin, dir, MODE_NEAREST, 0u);
+        // A Model whose walk passes the nearest hit so far gives up early.
+        let candidate = trace_record(models[index], index, origin, dir, MODE_NEAREST, 0u, result.t);
         if (candidate.hit && candidate.t < result.t) {
             result = candidate;
         }

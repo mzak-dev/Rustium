@@ -179,12 +179,17 @@ jobs:
         with:
           targets: ${{ matrix.target }}
           cache-key: release-${{ matrix.target }}
-      - run: cargo build --release --locked --package rustium-app --target ${{ matrix.target }}
+      # Intel Open Image Denoise (Apache 2.0) ships beside the binary in `oidn/`; the editor loads it at run time.
+      - name: Fetch Open Image Denoise
+        shell: bash
+        run: scripts/fetch-oidn.sh "${{ matrix.target }}" "$RUNNER_TEMP/oidn"
+      - run: cargo build --release --locked --package rustium-app --features oidn --target ${{ matrix.target }}
       - name: Package
         shell: bash
         run: scripts/package.sh "${{ matrix.target }}" "$VERSION" dist
         env:
           VERSION: ${{ needs.plan.outputs.version }}
+          OIDN_DIR: ${{ runner.temp }}/oidn
       - name: Attest build provenance
         # Artifact attestations need a public repository (or GitHub Enterprise Cloud for private ones).
         if: ${{ !github.event.repository.private }}

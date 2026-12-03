@@ -19,7 +19,7 @@ fn color_of(hud: &Hud<'_>, id: ColorId) -> Color32 {
 }
 
 fn hex(color: Color32) -> String {
-    format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b())
+    widgets::color_field::to_hex([color.r(), color.g(), color.b()])
 }
 
 /// Level 1 drops the Palette label, level 2 shrinks the slots, level 3 drops the current color.
@@ -62,7 +62,7 @@ pub(crate) fn show(ctx: &Context, hud: &mut Hud<'_>) {
                         Align2::CENTER_BOTTOM,
                         hex(current),
                         FontId::monospace(9.0),
-                        theme::MUTED,
+                        theme::muted(),
                     );
                 }
                 let slot_size = if level >= 2 { 30.0 } else { 36.0 };
@@ -123,77 +123,146 @@ fn slot_button(ui: &mut egui::Ui, hud: &mut Hud<'_>, slot: usize, size: f32) {
     }
 }
 
+/// Colours that can be pinned to the top row of the popover.
+const PIN_LIMIT: usize = 16;
+
+/// Pins `item`, or unpins it when it is pinned already. A full row refuses new pins.
+fn toggle_pin<T: PartialEq + Copy>(pins: &mut Vec<T>, item: T) {
+    if let Some(at) = pins.iter().position(|pin| *pin == item) {
+        pins.remove(at);
+    } else if pins.len() < PIN_LIMIT {
+        pins.push(item);
+    }
+}
+
 fn palette_popover(ctx: &Context, hud: &mut Hud<'_>, hotbar: egui::Rect) {
+    let seconds = if hud.settings.motion == Motion::Off { 0.0 } else { 0.2 };
+    let anchor = egui::pos2(hotbar.center().x, hotbar.top() - 8.0);
+    let open = hud.ui.palette_open;
     // Escape closes the popover; the HUD consumes the key afterwards so it does not also step out of the Focus.
-    if hud.ui.palette_open && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-        hud.ui.palette_open = false;
-    }
-    let duration = if hud.settings.motion == Motion::Off { 0.0 } else { 0.2 };
-    let openness = ctx.animate_bool_with_time(Id::unique("palette-open"), hud.ui.palette_open, duration);
-    if openness < 0.01 {
-        return;
-    }
-    let anchor = egui::pos2(hotbar.center().x, hotbar.top() - 8.0 + 10.0 * (1.0 - openness));
-    let response = egui::Area::new(Id::unique("palette-popover"))
-        .order(egui::Order::Foreground)
-        .pivot(Align2::CENTER_BOTTOM)
-        .fixed_pos(anchor)
-        .show(ctx, |ui| {
-            ui.multiply_opacity(openness);
-            theme::island().inner_margin(10).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(hud.tr("palette")).font(theme::bold(12.0)));
-                    ui.label(widgets::mono("default.pal", 11.0).color(theme::MUTED));
-                    ui.add_space(24.0);
-                    let slot = ((hud.editor.active_slot + 1) % 10).to_string();
-                    ui.label(
-                        widgets::muted(hud.i18n.tr_args("palette-hint", &[("slot", FluentValue::from(slot))]))
-                            .size(11.0),
-                    );
-                });
-                ui.add_space(4.0);
-                let ids: Vec<ColorId> = hud.editor.scene.palette().iter().map(|(id, _)| id).collect();
-                let current = hud.editor.color();
-                egui::Frame::new()
-                    .fill(Color32::from_black_alpha(128))
-                    .corner_radius(4)
-                    .inner_margin(1)
-                    .show(ui, |ui| {
-                        // Laid out by hand so the cells form one continuous grid.
-                        const COLUMNS: usize = 16;
-                        const CELL: f32 = 22.0;
-                        const STEP: f32 = CELL + 1.0;
-                        let rows = ids.len().div_ceil(COLUMNS);
-                        let size = vec2(COLUMNS as f32 * STEP - 1.0, rows as f32 * STEP - 1.0);
-                        let (area, _) = ui.allocate_exact_size(size, Sense::hover());
-                        for (index, id) in ids.iter().enumerate() {
-                            let cell = vec2((index % COLUMNS) as f32 * STEP, (index / COLUMNS) as f32 * STEP);
-                            let rect = egui::Rect::from_min_size(area.min + cell, vec2(CELL, CELL));
-                            let response = ui.interact(rect, Id::unique(("palette-cell", index)), Sense::click());
-                            let color = color_of(hud, *id);
-                            let hovered = response.hovered();
-                            let draw_rect = if hovered { rect.expand(2.0) } else { rect };
-                            ui.painter().rect_filled(draw_rect, 0, color);
-                            if *id == current || hovered {
-                                ui.painter().rect_stroke(
-                                    draw_rect,
-                                    0,
-                                    Stroke::new(2.0, Color32::WHITE),
-                                    StrokeKind::Inside,
-                                );
-                            }
-                            if response.on_hover_text(hex(color)).clicked() {
-                                let slot = hud.editor.active_slot;
-                                if let Some(entry) = hud.editor.slots.get_mut(slot) {
-                                    *entry = *id;
-                                }
+    let outcome = widgets::popover::popover(
+        ctx,
+        "palette-popover",
+        open,
+        seconds,
+        anchor,
+        Align2::CENTER_BOTTOM,
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(hud.tr("palette")).font(theme::bold(12.0)));
+                ui.label(widgets::mono("default.pal", 11.0).color(theme::muted()));
+                ui.add_space(24.0);
+                let slot = ((hud.editor.active_slot + 1) % 10).to_string();
+                ui.label(
+                    widgets::muted(hud.i18n.tr_args("palette-hint", &[("slot", FluentValue::from(slot))])).size(11.0),
+                );
+            });
+            ui.add_space(4.0);
+            let ids: Vec<ColorId> = hud.editor.scene.palette().iter().map(|(id, _)| id).collect();
+            let current = hud.editor.color();
+            if !hud.ui.palette_pins.is_empty() {
+                ui.label(widgets::muted(hud.tr("palette-pinned")).size(11.0));
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(1.0, 1.0);
+                    for id in hud.ui.palette_pins.clone() {
+                        let (rect, response) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+                        let color = color_of(hud, id);
+                        ui.painter().rect_filled(rect, 0, color);
+                        if id == current || response.hovered() {
+                            ui.painter()
+                                .rect_stroke(rect, 0, Stroke::new(2.0, Color32::WHITE), StrokeKind::Inside);
+                        }
+                        let response =
+                            response.on_hover_text(format!("{}  ·  {}", hex(color), hud.tr("palette-unpin-hint")));
+                        if response.secondary_clicked() {
+                            toggle_pin(&mut hud.ui.palette_pins, id);
+                        } else if response.clicked() {
+                            let slot = hud.editor.active_slot;
+                            if let Some(entry) = hud.editor.slots.get_mut(slot) {
+                                *entry = id;
                             }
                         }
-                    });
-            });
+                    }
+                });
+                ui.add_space(4.0);
+            }
+            egui::Frame::new()
+                .fill(Color32::from_black_alpha(128))
+                .corner_radius(4)
+                .inner_margin(1)
+                .show(ui, |ui| {
+                    // Laid out by hand so the cells form one continuous grid.
+                    const COLUMNS: usize = 16;
+                    const CELL: f32 = 22.0;
+                    const STEP: f32 = CELL + 1.0;
+                    let rows = ids.len().div_ceil(COLUMNS);
+                    let size = vec2(COLUMNS as f32 * STEP - 1.0, rows as f32 * STEP - 1.0);
+                    let (area, _) = ui.allocate_exact_size(size, Sense::hover());
+                    for (index, id) in ids.iter().enumerate() {
+                        let cell = vec2((index % COLUMNS) as f32 * STEP, (index / COLUMNS) as f32 * STEP);
+                        let rect = egui::Rect::from_min_size(area.min + cell, vec2(CELL, CELL));
+                        let response = ui.interact(rect, Id::unique(("palette-cell", index)), Sense::click());
+                        let color = color_of(hud, *id);
+                        let hovered = response.hovered();
+                        let draw_rect = if hovered { rect.expand(2.0) } else { rect };
+                        ui.painter().rect_filled(draw_rect, 0, color);
+                        if *id == current || hovered {
+                            ui.painter().rect_stroke(
+                                draw_rect,
+                                0,
+                                Stroke::new(2.0, Color32::WHITE),
+                                StrokeKind::Inside,
+                            );
+                        }
+                        let response =
+                            response.on_hover_text(format!("{}  ·  {}", hex(color), hud.tr("palette-pin-hint")));
+                        if response.secondary_clicked() {
+                            toggle_pin(&mut hud.ui.palette_pins, *id);
+                        } else if response.clicked() {
+                            let slot = hud.editor.active_slot;
+                            if let Some(entry) = hud.editor.slots.get_mut(slot) {
+                                *entry = *id;
+                            }
+                        }
+                    }
+                });
+            ui.add_space(6.0);
+            super::palette_material::rows(ui, hud);
+            ui.add_space(6.0);
+            // The node editor is not a mode of the switch: it opens from here or from the command palette.
+            if widgets::text_button(ui, &hud.tr("palette-advanced"), 24.0, widgets::Look::Plain, true).clicked() {
+                hud.editor.release();
+                hud.ui.mode = super::Mode::Effects;
+                hud.ui.palette_open = false;
+            }
+        },
+    );
+    if outcome.escaped {
+        hud.ui.palette_open = false;
+    }
+    if let Some(rect) = outcome.rect {
+        hud.glass.push(Glass {
+            rect,
+            radius: f32::from(theme::ISLAND_RADIUS),
         });
-    hud.glass.push(Glass {
-        rect: response.response.rect,
-        radius: f32::from(theme::ISLAND_RADIUS),
-    });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PIN_LIMIT, toggle_pin};
+
+    #[test]
+    fn pinning_toggles_and_the_row_is_limited() {
+        let mut pins: Vec<u8> = Vec::new();
+        toggle_pin(&mut pins, 3);
+        toggle_pin(&mut pins, 5);
+        assert_eq!(pins, [3, 5]);
+        toggle_pin(&mut pins, 3);
+        assert_eq!(pins, [5]);
+        for item in 10..40 {
+            toggle_pin(&mut pins, item);
+        }
+        assert_eq!(pins.len(), PIN_LIMIT);
+    }
 }

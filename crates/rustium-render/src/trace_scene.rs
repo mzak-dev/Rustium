@@ -22,6 +22,8 @@ const BYTES_PER_CHUNK: u64 = WORDS_PER_CHUNK as u64 * 4;
 // ponytail: dense grids; swap for hashed grids if Shapes spread over more than ~160 chunks per axis.
 const MAX_GRID_CELLS: u64 = 4 * 1024 * 1024;
 const MIN_SLOTS: usize = 16;
+/// Most emissive voxels the light list holds; a Scene with more is sampled from the first ones.
+const MAX_EMITTERS: usize = 4096;
 
 /// One visible Model as the shader reads it (`ModelRecord` in `shaders/pathtracer.wgsl`).
 ///
@@ -58,6 +60,9 @@ pub(crate) struct TraceScene {
     models: wgpu::Buffer,
     model_capacity: usize,
     model_count: u32,
+    emitters: wgpu::Buffer,
+    emitter_capacity: usize,
+    emitter_count: u32,
     /// The Shape and record of every Model in the Model list, in list order.
     placed: Vec<(ShapeId, GpuModel)>,
     resident: HashMap<(ShapeId, ChunkCoord), Resident>,
@@ -77,6 +82,9 @@ impl TraceScene {
             models: create_models(device, 1),
             model_capacity: 1,
             model_count: 0,
+            emitters: create_emitters(device, 1),
+            emitter_capacity: 1,
+            emitter_count: 0,
             placed: Vec::new(),
             resident: HashMap::new(),
             free: Vec::new(),
@@ -95,6 +103,15 @@ impl TraceScene {
 
     pub(crate) fn models(&self) -> &wgpu::Buffer {
         &self.models
+    }
+
+    pub(crate) fn emitters(&self) -> &wgpu::Buffer {
+        &self.emitters
+    }
+
+    /// How many emissive voxels the light list holds.
+    pub(crate) fn emitter_count(&self) -> u32 {
+        self.emitter_count
     }
 
     pub(crate) fn model_count(&self) -> u32 {
@@ -263,7 +280,120 @@ impl TraceScene {
         }
         self.model_count = u32::try_from(models.len()).unwrap_or(0);
         self.placed = placed;
+
+        // The light list: every voxel whose Material emits by a constant, for next-event estimation.
+        let (emitters, table) = collect_emitters(scene, &self.placed);
+        if emitters.len() > self.emitter_capacity {
+            self.emitter_capacity = emitters.len().next_power_of_two();
+            self.emitters = create_emitters(device, self.emitter_capacity);
+            self.generation += 1;
+        }
+        if !emitters.is_empty() {
+            queue.write_buffer(&self.emitters, 0, bytemuck::cast_slice(&emitters));
+            queue.write_buffer(
+                &self.emitters,
+                (emitters.len() * size_of::<[i32; 4]>()) as u64,
+                bytemuck::cast_slice(&table),
+            );
+        }
+        self.emitter_count = u32::try_from(emitters.len()).unwrap_or(0);
     }
+}
+
+/// One entry per emissive voxel of every uploaded Model: xyz is the voxel in Shape space, w the Model's index in the
+/// list (low 16 bits) and the voxel's Color (high 16 bits). Empty when no Color of the Scene emits.
+// ponytail: walks every voxel of the Shapes on each upload when a Color emits; cache per Shape if that shows up.
+fn collect_emitters(scene: &Scene, placed: &[(ShapeId, GpuModel)]) -> (Vec<[i32; 4]>, Vec<[i32; 4]>) {
+    let mut emissive = [false; 256];
+    let mut power = [0.0_f32; 256];
+    let mut any = false;
+    for (id, color) in scene.palette().iter() {
+        let Some(graph) = scene.material_graphs().get(color.graph as usize) else {
+            continue;
+        };
+        if graph.emits_light() {
+            emissive[usize::from(id.get())] = true;
+            power[usize::from(id.get())] = emitter_power(graph);
+            any = true;
+        }
+    }
+    let mut list = Vec::new();
+    if !any {
+        return (list, Vec::new());
+    }
+    'models: for (index, (shape, _)) in placed.iter().enumerate() {
+        let Some(shape) = scene.shape(*shape) else {
+            continue;
+        };
+        let Ok(index) = u32::try_from(index) else {
+            break;
+        };
+        if index > 0xffff {
+            break;
+        }
+        for (coord, chunk) in shape.chunks() {
+            for (local, color) in chunk.iter() {
+                if !emissive[usize::from(color.get())] {
+                    continue;
+                }
+                if list.len() >= MAX_EMITTERS {
+                    warn!(limit = MAX_EMITTERS, "more emissive voxels than the light list holds");
+                    break 'models;
+                }
+                let voxel = coord.origin() + local;
+                list.push([
+                    voxel.x,
+                    voxel.y,
+                    voxel.z,
+                    i32::try_from(index | (u32::from(color.get()) << 16)).unwrap_or(0),
+                ]);
+            }
+        }
+    }
+    let table = power_table(&list, &power);
+    (list, table)
+}
+
+/// How much light a voxel of `graph` is worth when choosing which light to sample: its emission strength times the
+/// brightness of its emission colour. A strength fed by a link has no single value, so it counts as a typical one.
+fn emitter_power(graph: &rustium_core::MaterialGraph) -> f32 {
+    const LINKED: f32 = 1.0;
+    let constants = graph.surface_constants();
+    let linked = graph.emission_strength_is_linked();
+    let strength = if linked { LINKED } else { constants.emission_strength };
+    let [r, g, b] = constants.emission_color.map(|c| f32::from(c) / 255.0);
+    (strength * (0.2126 * r + 0.7152 * g + 0.0722 * b).max(0.02)).max(1.0e-4)
+}
+
+/// The tables the shader reads after the light records: for each light the cumulative chance of picking it (`x` as
+/// f32 bits, last entry 1), then for each Color its weight as a chance (`x`), and the sum of all weights at the end
+/// (entry 256), which is what turns a weight into the pdf of the light that was hit.
+fn power_table(list: &[[i32; 4]], power: &[f32; 256]) -> Vec<[i32; 4]> {
+    let color_of = |record: &[i32; 4]| ((record[3].cast_unsigned() >> 16) & 0xff) as usize;
+    let total: f32 = list.iter().map(|record| power[color_of(record)]).sum();
+    let mut table = Vec::with_capacity(list.len() + 257);
+    let mut running = 0.0_f32;
+    for record in list {
+        running += power[color_of(record)] / total;
+        table.push([running.to_bits().cast_signed(), 0, 0, 0]);
+    }
+    if let Some(last) = table.last_mut() {
+        last[0] = 1.0_f32.to_bits().cast_signed();
+    }
+    for weight in power {
+        table.push([weight.to_bits().cast_signed(), 0, 0, 0]);
+    }
+    table.push([total.to_bits().cast_signed(), 0, 0, 0]);
+    table
+}
+
+fn create_emitters(device: &wgpu::Device, count: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("trace emitters"),
+        size: ((count.max(1) * 2 + 257) * size_of::<[i32; 4]>()) as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }
 
 /// Appends the chunk grid of `shape` to `entries` and returns its first cell and size, or `None` when the Shape

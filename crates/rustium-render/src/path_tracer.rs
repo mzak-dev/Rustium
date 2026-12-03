@@ -12,6 +12,8 @@ use rustium_core::NodeId;
 use tracing::warn;
 use web_time::{Duration, Instant};
 
+use crate::bloom::{BloomChain, BloomPipelines};
+use crate::environment::Environment;
 use crate::error::Error;
 use crate::material_compiler::default_compiled;
 #[cfg(not(target_arch = "wasm32"))]
@@ -141,11 +143,13 @@ pub enum RenderPass {
     Normal,
     /// Distance from the camera, near is bright.
     Depth,
+    /// How many voxel and chunk steps the rays of each pixel took, as a heat map (a debugging aid).
+    Steps,
 }
 
 impl RenderPass {
     /// Every pass, in menu order.
-    pub const ALL: [Self; 4] = [Self::Beauty, Self::Albedo, Self::Normal, Self::Depth];
+    pub const ALL: [Self; 5] = [Self::Beauty, Self::Albedo, Self::Normal, Self::Depth, Self::Steps];
 
     pub(crate) fn index(self) -> u32 {
         match self {
@@ -153,6 +157,7 @@ impl RenderPass {
             Self::Albedo => 1,
             Self::Normal => 2,
             Self::Depth => 3,
+            Self::Steps => 4,
         }
     }
 }
@@ -166,6 +171,141 @@ pub struct ThinLens {
     pub radius: f32,
     /// Distance from the camera to the plane that is in focus, along the view direction.
     pub focus_distance: f32,
+    /// Aperture blades: 0 is a round opening, 3 and more a regular polygon.
+    pub blades: u32,
+}
+
+/// A point `(x, y)` of the unit aperture for the uniform samples `u`, `v` in 0..1: the disc for fewer than three
+/// blades, else the regular polygon with that many corners inscribed in it. Keep in step with `aperture_sample` in
+/// `trace_style.wgsl`.
+#[must_use]
+pub fn aperture_sample(blades: u32, u: f32, v: f32) -> [f32; 2] {
+    let phi = std::f32::consts::TAU * v;
+    if blades < 3 {
+        let radius = u.sqrt();
+        return [radius * phi.cos(), radius * phi.sin()];
+    }
+    let n = blades as f32;
+    let sector = std::f32::consts::TAU / n;
+    let angle = phi.rem_euclid(std::f32::consts::TAU);
+    let local = angle % sector - sector * 0.5;
+    // Distance from the centre to the polygon's edge along this direction.
+    let edge = (sector * 0.5).cos() / local.cos();
+    let radius = u.sqrt() * edge;
+    [radius * angle.cos(), radius * angle.sin()]
+}
+
+/// How the camera turns a pixel into a ray.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Projection {
+    /// The view's own camera: perspective or orthographic, whatever `inv_view_proj` says.
+    #[default]
+    View,
+    /// 360° × 180° equirectangular panorama around the camera position.
+    Equirectangular,
+    /// 360° cylinder around the camera position; the height keeps the image's aspect.
+    Cylindrical,
+}
+
+impl Projection {
+    /// Every choice, in menu order.
+    pub const ALL: [Self; 3] = [Self::View, Self::Equirectangular, Self::Cylindrical];
+
+    /// Value of `params.lens.w` in the shader.
+    fn code(self) -> f32 {
+        match self {
+            Self::View => 0.0,
+            Self::Equirectangular => 1.0,
+            Self::Cylindrical => 2.0,
+        }
+    }
+
+    /// Whether rays leave from the camera position in every direction, which the denoiser's guides cannot follow.
+    #[must_use]
+    pub fn is_panoramic(self) -> bool {
+        self != Self::View
+    }
+}
+
+/// Direction of the panorama ray through `(u, v)` (0..=1 across and down the image) in the camera's own frame
+/// (x right, y up, z forward), for an image of `aspect` = height / width. The shader's `panorama_ray` does the same.
+#[must_use]
+pub fn panorama_direction(projection: Projection, u: f32, v: f32, aspect: f32) -> [f32; 3] {
+    let longitude = (u - 0.5) * std::f32::consts::TAU;
+    let (sin_lon, cos_lon) = longitude.sin_cos();
+    let direction = if projection == Projection::Cylindrical {
+        let height = (0.5 - v) * std::f32::consts::TAU * aspect;
+        Vec3::new(sin_lon, height, cos_lon)
+    } else {
+        let latitude = (0.5 - v) * std::f32::consts::PI;
+        let (sin_lat, cos_lat) = latitude.sin_cos();
+        Vec3::new(cos_lat * sin_lon, sin_lat, cos_lat * cos_lon)
+    };
+    direction.normalize().to_array()
+}
+
+/// Colour temperature that leaves the picture as it is.
+pub const NEUTRAL_KELVIN: f32 = 6500.0;
+
+/// RGB colour of a black body at `kelvin` (Tanner Helland's fit), linear-ish, each channel `0..=1`.
+fn kelvin_colour(kelvin: f32) -> [f32; 3] {
+    let t = kelvin.clamp(1000.0, 15000.0) / 100.0;
+    let red = if t <= 66.0 {
+        255.0
+    } else {
+        329.698_73 * (t - 60.0).powf(-0.133_204_76)
+    };
+    let green = if t <= 66.0 {
+        99.470_8 * t.ln() - 161.119_57
+    } else {
+        288.122_17 * (t - 60.0).powf(-0.075_514_85)
+    };
+    let blue = if t >= 66.0 {
+        255.0
+    } else if t <= 19.0 {
+        0.0
+    } else {
+        138.517_73 * (t - 10.0).ln() - 305.044_8
+    };
+    [red, green, blue].map(|c| (c / 255.0).clamp(0.0, 1.0))
+}
+
+/// Per-channel gain that makes light of `kelvin` look white: 1 for [`NEUTRAL_KELVIN`], warm light (low Kelvin) gets
+/// its red pulled down and its blue pushed up. The gain keeps the luminance of grey.
+#[must_use]
+pub fn white_balance_gain(kelvin: f32) -> [f32; 3] {
+    let reference = kelvin_colour(NEUTRAL_KELVIN);
+    let light = kelvin_colour(kelvin);
+    let raw = [0, 1, 2].map(|i| reference[i] / light[i].max(0.02));
+    let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let scale = 1.0 / luma(raw).max(1e-4);
+    raw.map(|c| c * scale)
+}
+
+/// How linear radiance becomes display colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tonemapper {
+    /// ACES filmic with a lifted toe.
+    #[default]
+    Aces,
+    /// Khronos PBR Neutral: keeps base colours as they are until highlights compress.
+    Neutral,
+    /// `AgX` (Troy Sobotka's look, in Benjamin Wrensch's polynomial form): soft highlights that desaturate towards
+    /// white.
+    AgX,
+}
+
+impl Tonemapper {
+    /// Every choice, in menu order.
+    pub const ALL: [Self; 3] = [Self::Aces, Self::Neutral, Self::AgX];
+
+    fn code(self) -> f32 {
+        match self {
+            Self::Aces => 0.0,
+            Self::Neutral => 1.0,
+            Self::AgX => 2.0,
+        }
+    }
 }
 
 /// Everything the path tracer needs for one frame.
@@ -197,6 +337,18 @@ pub struct TraceFrame {
     pub frame_rect: [f32; 4],
     /// Linear exposure multiplier applied before tonemapping.
     pub exposure: f32,
+    /// The tonemapping curve.
+    pub tonemapper: Tonemapper,
+    /// How pixels become rays.
+    pub projection: Projection,
+    /// Share of the light that bleeds from highlights into their surroundings, `0` for none.
+    pub bloom: f32,
+    /// Brightness multiplier of the environment image, when one is set (see [`PathTracer::set_environment`]).
+    pub env_intensity: f32,
+    /// Turn of the environment image around the vertical axis, in degrees.
+    pub env_rotation_degrees: f32,
+    /// Colour temperature of the light that should look white, in Kelvin ([`NEUTRAL_KELVIN`] changes nothing).
+    pub white_balance_kelvin: f32,
     /// How the image is shaded.
     pub style: RenderStyle,
     /// Whether the accumulated image is denoised for display and readback.
@@ -222,6 +374,8 @@ struct TraceKey {
     region: Option<[u32; 4]>,
     style: RenderStyle,
     lens: Option<ThinLens>,
+    projection: Projection,
+    environment: [f32; 2],
 }
 
 impl TraceFrame {
@@ -237,6 +391,8 @@ impl TraceFrame {
             region: self.region,
             style: self.style,
             lens: self.lens,
+            projection: self.projection,
+            environment: [self.env_intensity, self.env_rotation_degrees],
         }
     }
 
@@ -283,6 +439,12 @@ pub struct TraceImage {
     pub rgba: Vec<f32>,
     /// Whether the colours are an AOV pass that must be saved as they are, without exposure and tonemapping.
     pub display_ready: bool,
+    /// The curve the picture was shown with, for saving it the same way.
+    pub tonemapper: Tonemapper,
+    /// The white balance the picture was shown with, in Kelvin.
+    pub white_balance_kelvin: f32,
+    /// The bloom share the picture was shown with.
+    pub bloom: f32,
 }
 
 /// Uniform block of `shaders/pathtracer.wgsl`.
@@ -303,9 +465,20 @@ struct Params {
     lens: [f32; 4],
     band: [u32; 4],
     aov: [f32; 4],
+    /// x: how many samples' worth the reprojected picture of the previous view counts for (0 = no history).
+    history: [f32; 4],
+    /// Clip space of the previous view, and its inverse.
+    prev_view_proj: [[f32; 4]; 4],
+    prev_inv_view_proj: [[f32; 4]; 4],
 }
 
-const _: () = assert!(size_of::<Params>() == 64 + 13 * 16);
+const _: () = assert!(size_of::<Params>() == 64 + 14 * 16 + 128);
+
+/// How many samples' worth the reprojected picture of the previous view counts for when the camera moved.
+const HISTORY_WEIGHT: f32 = 2.0;
+
+/// Steps per sample that the Steps pass shows as white.
+const STEPS_HEAT_FULL: f32 = 256.0;
 
 /// Uniform block of `shaders/present.wgsl`.
 #[repr(C)]
@@ -316,14 +489,18 @@ struct PresentParams {
     letterbox: [f32; 4],
     /// x: 1 when the image is display-ready and skips exposure and tonemapping.
     options: [f32; 4],
+    /// rgb: per-channel gain of the white balance.
+    balance: [f32; 4],
 }
 
-const _: () = assert!(size_of::<PresentParams>() == 64);
+const _: () = assert!(size_of::<PresentParams>() == 80);
 
 /// First-hit data the trace pass writes for the resolve stage.
 #[derive(Debug)]
 struct GBuffer {
     geometry: wgpu::Texture,
+    /// The geometry of the previous view, copied aside before the first sample of a moved view overwrites it.
+    previous_geometry: wgpu::Texture,
     albedo: wgpu::Texture,
 }
 
@@ -338,6 +515,7 @@ struct Accumulation {
     /// `compute_groups[i]` reads texture `i` and writes texture `1 - i`.
     compute_groups: [wgpu::BindGroup; 2],
     present_group: wgpu::BindGroup,
+    bloom: BloomChain,
 }
 
 /// The inputs of the resolve stage that are not samples.
@@ -352,6 +530,10 @@ struct ResolveKey {
 
 /// The compute pipeline, its accumulation textures and the GPU scene it walks.
 #[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent on/off switches of one renderer"
+)]
 pub struct PathTracer {
     scene: TraceScene,
     /// Acceleration structures; present exactly when the engine is [`TraceEngine::Hardware`].
@@ -362,23 +544,49 @@ pub struct PathTracer {
     compute_pipeline: wgpu::ComputePipeline,
     present_layout: wgpu::BindGroupLayout,
     present_pipeline: wgpu::RenderPipeline,
+    bloom_pipelines: BloomPipelines,
     resolver: Resolver,
     /// What the resolved texture was last produced from; a difference means it is stale.
     resolved_for: Option<ResolveKey>,
     params_buffer: wgpu::Buffer,
+    /// `E(mu, roughness)` of single-scattering GGX (see `ggx_lut.rs`), for the multiple-scattering compensation.
+    ggx_albedo: wgpu::Buffer,
     present_buffer: wgpu::Buffer,
+    /// The environment image (a 1x1 black one when none is set) and the tables to sample it by.
+    env_texture: wgpu::Texture,
+    env_cdf: wgpu::Buffer,
+    environment: Option<Environment>,
+    env_generation: u64,
     accumulation: Option<Accumulation>,
     /// Scene buffer generation the bind groups were built against.
     bound_generation: u64,
     key: Option<TraceKey>,
     /// Index of the texture holding the latest result.
     current: usize,
+    /// Timestamp queries around the trace pass; `Some(None)` once found unsupported.
+    #[expect(clippy::option_option, reason = "None: not asked yet; Some(None): unsupported")]
+    timer: Option<Option<crate::gpu_timer::GpuTimer>>,
+    /// GPU milliseconds the last offline trace pass took, when timestamps are supported.
+    last_trace_ms: Option<f64>,
+    tonemapper: Tonemapper,
+    white_balance_kelvin: f32,
+    bloom: f32,
     samples_done: u32,
     /// First row of the sample the viewport is tracing band by band; `0` between samples.
     sweep_row: u32,
     budget: BandBudget,
     /// Whether the view (or anything else that restarts accumulation) changed since the previous frame.
     changed: bool,
+    /// Whether a moved camera keeps the previous picture as history (the interactive viewport only).
+    temporal: bool,
+    /// Samples' worth the history counts for in the current view; 0 when there is none.
+    history_blend: f32,
+    /// The previous view's G-buffer still has to be copied aside before the first pass of the current view.
+    history_pending: bool,
+    /// Clip space of the previous view and its inverse, for the history of the current one.
+    previous_matrices: Option<(Mat4, Mat4)>,
+    /// The coarse preview of a new view is being traced: it has no history.
+    in_coarse_pass: bool,
     /// Block size of the coarse picture shown until the first sample of the current view is complete; `None` once
     /// the picture is fine everywhere.
     coarse: Option<u32>,
@@ -591,6 +799,29 @@ impl PathTracer {
             buffer_entry(3, storage),
             buffer_entry(6, storage),
             buffer_entry(9, storage),
+            buffer_entry(14, storage),
+            buffer_entry(15, storage),
+            buffer_entry(17, storage),
+            wgpu::BindGroupLayoutEntry {
+                binding: 18,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 16,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
             wgpu::BindGroupLayoutEntry {
                 binding: 4,
                 visibility: wgpu::ShaderStages::COMPUTE,
@@ -673,6 +904,22 @@ impl PathTracer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let present_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -723,24 +970,53 @@ impl PathTracer {
             compute_pipeline,
             present_layout,
             present_pipeline,
+            bloom_pipelines: BloomPipelines::new(device),
             resolver: Resolver::new(device),
             resolved_for: None,
             params_buffer: uniform_buffer("path tracer params", size_of::<Params>()),
+            ggx_albedo: wgpu::util::DeviceExt::create_buffer_init(
+                device,
+                &wgpu::util::BufferInitDescriptor {
+                    label: Some("ggx albedo table"),
+                    contents: bytemuck::cast_slice(&crate::ggx_lut::table()),
+                    usage: wgpu::BufferUsages::STORAGE,
+                },
+            ),
             present_buffer: uniform_buffer("path tracer present params", size_of::<PresentParams>()),
+            env_texture: environment_texture(device, None, None),
+            env_cdf: environment_cdf(device, None),
+            environment: None,
+            env_generation: 0,
             accumulation: None,
             bound_generation: u64::MAX,
             key: None,
             current: 0,
+            timer: None,
+            last_trace_ms: None,
+            tonemapper: Tonemapper::default(),
+            white_balance_kelvin: NEUTRAL_KELVIN,
+            bloom: 0.0,
             samples_done: 0,
             sweep_row: 0,
             budget: BandBudget::new(),
             changed: false,
+            temporal: false,
+            history_blend: 0.0,
+            history_pending: false,
+            previous_matrices: None,
+            in_coarse_pass: false,
             coarse: None,
             last_traced: None,
             bounds: None,
             target_samples: 0,
             generation: 0,
         }
+    }
+
+    /// GPU milliseconds the last offline trace pass took; `None` without timestamp queries or before a render.
+    #[must_use]
+    pub fn last_trace_ms(&self) -> Option<f64> {
+        self.last_trace_ms
     }
 
     /// Uploads every visible Model of `scene` and restarts accumulation. Kept apart from tracing so another backend can
@@ -754,6 +1030,22 @@ impl PathTracer {
             rays.update(device, queue, &self.scene);
         }
         self.restart();
+    }
+
+    /// Lights the scene with `environment` and shows it as the background, or goes back to the sky preset with `None`.
+    /// Restarts accumulation.
+    pub fn set_environment(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, environment: Option<Environment>) {
+        self.env_texture = environment_texture(device, Some(queue), environment.as_ref());
+        self.env_cdf = environment_cdf(device, environment.as_ref());
+        self.environment = environment;
+        self.env_generation += 1;
+        self.restart();
+    }
+
+    /// Whether an environment image is lighting the scene.
+    #[must_use]
+    pub fn has_environment(&self) -> bool {
+        self.environment.is_some()
     }
 
     /// Turns the frame-time budget of [`PathTracer::encode`] on (the default) or off. On, a frame traces only as many
@@ -774,7 +1066,7 @@ impl PathTracer {
 
     /// Counts every replacement of a buffer or acceleration structure the bind groups point at.
     fn scene_generation(&self) -> u64 {
-        self.scene.generation() + self.rays.as_ref().map_or(0, RayScene::generation)
+        self.scene.generation() + self.rays.as_ref().map_or(0, RayScene::generation) + self.env_generation
     }
 
     /// The layout the compute pipeline is built against (for rebuilding it on a worker thread).
@@ -870,6 +1162,10 @@ impl PathTracer {
                 // The picture of the old view is stale.
                 self.coarse = None;
             }
+            if self.history_pending {
+                self.copy_geometry_to_history(encoder);
+                self.history_pending = false;
+            }
             // The time since the last traced frame is what this GPU needs for a frame; a long gap was an idle
             // interface, not a slow GPU.
             let took = self
@@ -886,7 +1182,9 @@ impl PathTracer {
                     // A new view that the GPU cannot trace within the frame budget: show the whole picture at low
                     // resolution now, never a mix of the new view in some rows and the old one in the rest.
                     let coarse = coarse_frame(&frame);
+                    self.in_coarse_pass = true;
                     self.write_params(queue, &coarse, 1, 0..height, block);
+                    self.in_coarse_pass = false;
                     self.encode_trace_pass(encoder, frame.size, 0..height);
                     self.last_traced = None;
                     coarse_now = true;
@@ -932,6 +1230,9 @@ impl PathTracer {
         let Some(accumulation) = &self.accumulation else {
             return;
         };
+        if frame.bloom > 0.0 && frame.pass == RenderPass::Beauty {
+            accumulation.bloom.encode(&self.bloom_pipelines, encoder);
+        }
         let mut pass = encoder
             .begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("path tracer present pass"),
@@ -974,6 +1275,9 @@ impl PathTracer {
         /// Samples traced per submission: a few at a time keeps one GPU job short.
         const BATCH: u32 = 4;
         check_image_size(device, frame.size)?;
+        if self.timer.is_none() {
+            self.timer = Some(crate::gpu_timer::GpuTimer::new(device, queue));
+        }
         let scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let prepared = self.prepare(device, frame);
         if pollster::block_on(scope.pop()).is_some() {
@@ -998,12 +1302,18 @@ impl PathTracer {
                 label: Some("path tracer offline encoder"),
             });
             self.encode_trace_pass(&mut encoder, frame.size, 0..frame.size.1);
+            if let Some(timer) = self.timer.as_ref().and_then(Option::as_ref) {
+                timer.resolve(&mut encoder);
+            }
             self.current = 1 - self.current;
             self.samples_done += count;
             queue.submit(std::iter::once(encoder.finish()));
             if let Err(error) = device.poll(wgpu::PollType::wait_indefinitely()) {
                 warn!(%error, "waiting for the GPU failed");
                 return Err(Error::Readback);
+            }
+            if let Some(timer) = self.timer.as_ref().and_then(Option::as_ref) {
+                self.last_trace_ms = timer.read_ms(device).first().copied();
             }
             if !progress(self.samples_done) {
                 return Ok(None);
@@ -1024,6 +1334,70 @@ impl PathTracer {
         self.read_image(device, queue).map(Some)
     }
 
+    /// Reads another view pass (Albedo, Normal, ...) of the render [`PathTracer::render_to_image`] just finished, from
+    /// the samples already accumulated: nothing is traced again.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Readback`] when the image cannot be copied back from the GPU.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_pass(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &TraceFrame,
+        pass: RenderPass,
+    ) -> Result<TraceImage, Error> {
+        let frame = TraceFrame {
+            pass,
+            size: self
+                .accumulation
+                .as_ref()
+                .map_or(frame.size, |accumulation| accumulation.size),
+            ..*frame
+        };
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("path tracer pass encoder"),
+        });
+        self.encode_resolve(
+            queue,
+            &mut encoder,
+            &frame,
+            resolve::pixel_block(frame.size.1),
+            true,
+            self.current,
+        );
+        queue.submit(std::iter::once(encoder.finish()));
+        self.read_image(device, queue)
+    }
+
+    /// Turns the history of a moved camera on or off. Only the interactive viewport wants it: saved images and
+    /// turntable frames must not carry anything over from the view before.
+    pub fn set_temporal_history(&mut self, on: bool) {
+        self.temporal = on;
+        if !on {
+            self.history_blend = 0.0;
+            self.history_pending = false;
+        }
+    }
+
+    /// Copies the G-buffer geometry of the previous view aside, before the first sample of the new one overwrites it.
+    fn copy_geometry_to_history(&self, encoder: &mut wgpu::CommandEncoder) {
+        let Some(accumulation) = &self.accumulation else {
+            return;
+        };
+        let size = wgpu::Extent3d {
+            width: accumulation.size.0,
+            height: accumulation.size.1,
+            depth_or_array_layers: 1,
+        };
+        encoder.copy_texture_to_texture(
+            accumulation.gbuffer.geometry.as_image_copy(),
+            accumulation.gbuffer.previous_geometry.as_image_copy(),
+            size,
+        );
+    }
+
     /// Sizes the accumulation to the frame, restarts it when anything that changes the picture changed and returns the
     /// frame with its size clamped to what the device can hold.
     fn prepare(&mut self, device: &wgpu::Device, frame: &TraceFrame) -> TraceFrame {
@@ -1032,6 +1406,9 @@ impl PathTracer {
             frame.size.0.clamp(1, max_dimension),
             frame.size.1.clamp(1, max_dimension),
         );
+        self.tonemapper = frame.tonemapper;
+        self.white_balance_kelvin = frame.white_balance_kelvin;
+        self.bloom = frame.bloom;
         let frame = TraceFrame { size, ..*frame };
         if self
             .accumulation
@@ -1048,6 +1425,25 @@ impl PathTracer {
         let key = frame.key();
         self.changed = self.key != Some(key);
         if self.changed {
+            // A camera that only moved keeps the picture it had as history, when that picture is complete.
+            let moved_only = self.key.is_some_and(|old| {
+                let mut same = key;
+                same.inv_view_proj = old.inv_view_proj;
+                same == old && old.projection == Projection::View
+            });
+            let had_picture = self.samples_done > 0 && self.sweep_row == 0;
+            let old_inverse = self.key.map(|old| Mat4::from_cols_array_2d(&old.inv_view_proj));
+            match old_inverse {
+                Some(inverse) if self.temporal && moved_only && had_picture => {
+                    self.history_blend = HISTORY_WEIGHT;
+                    self.history_pending = true;
+                    self.previous_matrices = Some((inverse.inverse(), inverse));
+                }
+                _ => {
+                    self.history_blend = 0.0;
+                    self.history_pending = false;
+                }
+            }
             self.key = Some(key);
             self.samples_done = 0;
             self.sweep_row = 0;
@@ -1081,15 +1477,25 @@ impl PathTracer {
             eye: [0.0; 3],
             radius: 0.0,
             focus_distance: 1.0,
+            blades: 0,
         });
         let depth = self.depth_range(&frame.inv_view_proj);
         let params = Params {
             inv_view_proj: frame.inv_view_proj,
             eye: [lens.eye[0], lens.eye[1], lens.eye[2], 0.0],
             sun_dir: [sun.x, sun.y, sun.z, sun_radius],
-            sun_color: [sun_color[0], sun_color[1], sun_color[2], 0.0],
-            sky_zenith: [zenith[0], zenith[1], zenith[2], 0.0],
-            sky_horizon: [horizon[0], horizon[1], horizon[2], 0.0],
+            sun_color: if self.environment.is_some() {
+                [0.0; 4]
+            } else {
+                [sun_color[0], sun_color[1], sun_color[2], 0.0]
+            },
+            sky_zenith: [zenith[0], zenith[1], zenith[2], frame.env_intensity],
+            sky_horizon: [
+                horizon[0],
+                horizon[1],
+                horizon[2],
+                frame.env_rotation_degrees.to_radians(),
+            ],
             image: [size.0, size.1, self.samples_done, frame.bounces],
             region,
             options: [
@@ -1103,15 +1509,41 @@ impl PathTracer {
                 self.scene.model_count(),
             ],
             ground: [0.45, 0.45, 0.44, 0.0],
-            style: [frame.style.index(), block, u32::from(self.samples_done == 0), 0],
+            style: [
+                frame.style.index(),
+                block,
+                u32::from(self.samples_done == 0),
+                self.scene.emitter_count(),
+            ],
             lens: [
                 lens.radius,
                 lens.focus_distance,
-                f32::from(u8::from(frame.lens.is_some_and(|lens| lens.radius > 0.0))),
+                // 0 pinhole, 1 round aperture, 3 and more the number of blades.
+                frame
+                    .lens
+                    .filter(|lens| lens.radius > 0.0)
+                    .map_or(0.0, |lens| if lens.blades >= 3 { lens.blades as f32 } else { 1.0 }),
+                frame.projection.code(),
+            ],
+            band: [rows.start, rows.end, u32::from(self.environment.is_some()), 0],
+            aov: [
+                f32::from(u8::from(frame.pass == RenderPass::Steps)),
+                depth.0,
+                depth.1,
+                STEPS_HEAT_FULL,
+            ],
+            history: [
+                if self.in_coarse_pass { 0.0 } else { self.history_blend },
+                0.0,
+                0.0,
                 0.0,
             ],
-            band: [rows.start, rows.end, 0, 0],
-            aov: [0.0, depth.0, depth.1, 0.0],
+            prev_view_proj: self
+                .previous_matrices
+                .map_or([[0.0; 4]; 4], |(view, _)| view.to_cols_array_2d()),
+            prev_inv_view_proj: self
+                .previous_matrices
+                .map_or([[0.0; 4]; 4], |(_, inverse)| inverse.to_cols_array_2d()),
         };
         queue.write_buffer(&self.params_buffer, 0, bytemuck::bytes_of(&params));
         let present = PresentParams {
@@ -1123,7 +1555,20 @@ impl PathTracer {
                 f32::from(u8::from(frame.transparent)),
             ],
             letterbox: [0.006, 0.007, 0.009, 1.0],
-            options: [f32::from(u8::from(frame.pass != RenderPass::Beauty)), 0.0, 0.0, 0.0],
+            options: [
+                f32::from(u8::from(frame.pass != RenderPass::Beauty)),
+                frame.tonemapper.code(),
+                if frame.pass == RenderPass::Beauty {
+                    frame.bloom.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                },
+                0.0,
+            ],
+            balance: {
+                let [r, g, b] = white_balance_gain(frame.white_balance_kelvin);
+                [r, g, b, 0.0]
+            },
         };
         queue.write_buffer(&self.present_buffer, 0, bytemuck::bytes_of(&present));
     }
@@ -1159,7 +1604,11 @@ impl PathTracer {
         };
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("path tracer pass"),
-            timestamp_writes: None,
+            timestamp_writes: self
+                .timer
+                .as_ref()
+                .and_then(Option::as_ref)
+                .map(|timer| timer.writes(0)),
         });
         pass.set_pipeline(&self.compute_pipeline);
         pass.set_bind_group(0, &accumulation.compute_groups[self.current], &[]);
@@ -1272,6 +1721,9 @@ impl PathTracer {
             samples: self.samples_done,
             rgba,
             display_ready: self.resolved_for.is_some_and(|key| key.pass != RenderPass::Beauty),
+            tonemapper: self.tonemapper,
+            white_balance_kelvin: self.white_balance_kelvin,
+            bloom: self.bloom,
         })
     }
 
@@ -1301,6 +1753,7 @@ impl PathTracer {
         ];
         let gbuffer = GBuffer {
             geometry: texture("path tracer G-buffer geometry"),
+            previous_geometry: texture("path tracer G-buffer previous geometry"),
             albedo: texture("path tracer G-buffer albedo"),
         };
         let pass_texture = |label| {
@@ -1327,7 +1780,8 @@ impl PathTracer {
             .resolver
             .bind(device, size, &textures, &gbuffer.geometry, &gbuffer.albedo, &passes);
         let compute_groups = self.compute_groups_for(device, &textures, &gbuffer, &passes);
-        let present_group = self.present_group(device, &resolved);
+        let bloom = BloomChain::new(device, &self.bloom_pipelines, size, &self.present_buffer, &resolved);
+        let present_group = self.present_group(device, &resolved, bloom.result());
         Accumulation {
             size,
             textures,
@@ -1335,6 +1789,7 @@ impl PathTracer {
             passes,
             compute_groups,
             present_group,
+            bloom,
         }
     }
 
@@ -1369,6 +1824,10 @@ impl PathTracer {
             .map(|texture| texture.create_view(&wgpu::TextureViewDescriptor::default()));
         let geometry_view = gbuffer.geometry.create_view(&wgpu::TextureViewDescriptor::default());
         let albedo_view = gbuffer.albedo.create_view(&wgpu::TextureViewDescriptor::default());
+        let previous_geometry_view = gbuffer
+            .previous_geometry
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let env_view = self.env_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let compute = |read: usize| {
             let mut entries = vec![
                 wgpu::BindGroupEntry {
@@ -1394,6 +1853,26 @@ impl PathTracer {
                 wgpu::BindGroupEntry {
                     binding: 9,
                     resource: self.materials.params().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 14,
+                    resource: self.scene.emitters().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 15,
+                    resource: self.ggx_albedo.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 16,
+                    resource: wgpu::BindingResource::TextureView(&env_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 18,
+                    resource: wgpu::BindingResource::TextureView(&previous_geometry_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 17,
+                    resource: self.env_cdf.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 4,
@@ -1440,7 +1919,12 @@ impl PathTracer {
     }
 
     /// The bind group that shows the resolved image.
-    fn present_group(&self, device: &wgpu::Device, resolved: &wgpu::TextureView) -> wgpu::BindGroup {
+    fn present_group(
+        &self,
+        device: &wgpu::Device,
+        resolved: &wgpu::TextureView,
+        bloom: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("path tracer present bind group"),
             layout: &self.present_layout,
@@ -1453,9 +1937,66 @@ impl PathTracer {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(resolved),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(bloom),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(self.bloom_pipelines.sampler()),
+                },
             ],
         })
     }
+}
+
+fn environment_texture(
+    device: &wgpu::Device,
+    queue: Option<&wgpu::Queue>,
+    environment: Option<&Environment>,
+) -> wgpu::Texture {
+    let (width, height) = environment.map_or((1, 1), |env| (env.width(), env.height()));
+    let size = wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("environment"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: ACCUM_FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    // Without an image the texture stays as created: zero, which is black.
+    if let (Some(queue), Some(environment)) = (queue, environment) {
+        queue.write_texture(
+            texture.as_image_copy(),
+            bytemuck::cast_slice(environment.rgba()),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 16),
+                rows_per_image: Some(height),
+            },
+            size,
+        );
+    }
+    texture
+}
+
+fn environment_cdf(device: &wgpu::Device, environment: Option<&Environment>) -> wgpu::Buffer {
+    let table = environment.map_or_else(|| vec![0.0; 4], Environment::cdf);
+    wgpu::util::DeviceExt::create_buffer_init(
+        device,
+        &wgpu::util::BufferInitDescriptor {
+            label: Some("environment tables"),
+            contents: bytemuck::cast_slice(&table),
+            usage: wgpu::BufferUsages::STORAGE,
+        },
+    )
 }
 
 /// The full WGSL of the path tracer: material module, the tracer, and the traversal of `engine`. The one place the
@@ -1611,6 +2152,12 @@ mod tests {
             running: true,
             frame_rect: [0.0; 4],
             exposure: 1.0,
+            tonemapper: Tonemapper::default(),
+            white_balance_kelvin: NEUTRAL_KELVIN,
+            bloom: 0.0,
+            env_intensity: 1.0,
+            env_rotation_degrees: 0.0,
+            projection: Projection::default(),
             style: RenderStyle::Traced,
             denoise: false,
             lens: None,
@@ -1620,10 +2167,34 @@ mod tests {
             running: false,
             samples: 512,
             exposure: 2.0,
+            tonemapper: Tonemapper::default(),
+            white_balance_kelvin: NEUTRAL_KELVIN,
+            bloom: 0.0,
+            env_intensity: 1.0,
+            env_rotation_degrees: 0.0,
+            projection: Projection::default(),
             frame_rect: [1.0, 2.0, 3.0, 4.0],
             ..frame
         };
         assert_eq!(frame.key(), paused.key());
+        let panorama = TraceFrame {
+            projection: Projection::Equirectangular,
+            ..frame
+        };
+        assert_ne!(
+            frame.key(),
+            panorama.key(),
+            "a panorama is another picture, so accumulation restarts"
+        );
+        let dimmer_sky = TraceFrame {
+            env_intensity: 0.5,
+            ..frame
+        };
+        assert_ne!(
+            frame.key(),
+            dimmer_sky.key(),
+            "the environment's brightness restarts accumulation"
+        );
         let brighter_sun = TraceFrame {
             sun_height_degrees: 50.0,
             ..frame
@@ -1645,5 +2216,93 @@ mod tests {
             albedo.key(),
             "every view pass is accumulated beside the beauty image, so switching does not restart"
         );
+    }
+}
+
+#[cfg(test)]
+mod white_balance_tests {
+    use super::*;
+
+    #[test]
+    fn neutral_kelvin_changes_nothing() {
+        for gain in white_balance_gain(NEUTRAL_KELVIN) {
+            assert!((gain - 1.0).abs() < 1e-4, "{gain}");
+        }
+    }
+
+    #[test]
+    fn warm_light_is_cooled_and_cool_light_warmed() {
+        let warm = white_balance_gain(3200.0);
+        assert!(warm[0] < 1.0 && warm[2] > 1.0, "{warm:?}");
+        let cool = white_balance_gain(10000.0);
+        assert!(cool[0] > 1.0 && cool[2] < 1.0, "{cool:?}");
+    }
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+
+    fn length(v: [f32; 3]) -> f32 {
+        (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+    }
+
+    #[test]
+    fn the_centre_looks_forward_and_the_edges_look_back() {
+        for projection in [Projection::Equirectangular, Projection::Cylindrical] {
+            let centre = panorama_direction(projection, 0.5, 0.5, 0.5);
+            assert!(centre[2] > 0.99, "{projection:?}: {centre:?}");
+            let edge = panorama_direction(projection, 0.0, 0.5, 0.5);
+            assert!(edge[2] < -0.99, "{projection:?}: {edge:?}");
+        }
+    }
+
+    #[test]
+    fn equirectangular_poles_look_straight_up_and_down() {
+        assert!(panorama_direction(Projection::Equirectangular, 0.3, 0.0, 0.5)[1] > 0.999);
+        assert!(panorama_direction(Projection::Equirectangular, 0.3, 1.0, 0.5)[1] < -0.999);
+    }
+
+    #[test]
+    fn the_cylinder_keeps_the_aspect_and_every_direction_is_a_unit_vector() {
+        // A quarter of the width is a quarter turn; the same distance up is a quarter of the full turn's height.
+        let side = panorama_direction(Projection::Cylindrical, 0.75, 0.5, 0.5);
+        assert!(side[0] > 0.99);
+        for (u, v) in [(0.1, 0.2), (0.9, 0.8), (0.5, 0.0), (0.0, 1.0)] {
+            for projection in [Projection::Equirectangular, Projection::Cylindrical] {
+                assert!((length(panorama_direction(projection, u, v, 0.56)) - 1.0).abs() < 1e-5);
+            }
+        }
+        let up = panorama_direction(Projection::Cylindrical, 0.5, 0.25, 0.5);
+        let expected = (std::f32::consts::TAU * 0.5 * 0.25).atan2(1.0);
+        assert!((up[1].atan2(up[2]) - expected).abs() < 1e-5);
+    }
+}
+
+#[cfg(test)]
+mod aperture_tests {
+    use super::*;
+
+    #[test]
+    fn polygon_samples_stay_inside_the_unit_circle_and_reach_the_corners() {
+        for blades in [0, 3, 5, 6, 8] {
+            let mut farthest = 0.0f32;
+            for i in 0..64 {
+                for j in 0..64 {
+                    let [x, y] = aperture_sample(blades, i as f32 / 63.0, j as f32 / 64.0);
+                    let r = x.hypot(y);
+                    assert!(r <= 1.0 + 1e-4, "{blades} blades: {r}");
+                    farthest = farthest.max(r);
+                }
+            }
+            assert!(farthest > 0.98, "{blades} blades never reach the rim: {farthest}");
+        }
+    }
+
+    #[test]
+    fn a_triangle_leaves_the_circle_between_its_corners_empty() {
+        // Halfway between two corners (60°) the edge is at cos(60°) = 0.5 of the radius.
+        let [x, y] = aperture_sample(3, 1.0, 1.0 / 6.0);
+        assert!(x.hypot(y) <= 0.5 + 1e-3, "{}", x.hypot(y));
     }
 }

@@ -22,7 +22,7 @@ pub(crate) fn options(ctx: &Context, hud: &mut Hud<'_>) {
         ctx,
         hud,
         "render-options",
-        Place::Anchor(Align2::CENTER_TOP, vec2(0.0, MARGIN)),
+        Place::Anchor(Align2::CENTER_TOP, vec2(0.0, MARGIN + super::TITLE_HEIGHT)),
         Intro {
             delay: 0.06,
             from: vec2(0.0, -16.0),
@@ -83,7 +83,7 @@ fn tool_chip(ui: &mut egui::Ui, hud: &Hud<'_>) {
     let width = (12.0 + 16.0 + 8.0 + galley.size().x + 14.0).max(112.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, 7, theme::ACTIVE);
+    painter.rect_filled(rect, 7, theme::active());
     tool.icon().paint(
         painter,
         egui::Rect::from_center_size(rect.left_center() + vec2(20.0, 0.0), vec2(16.0, 16.0)),
@@ -117,7 +117,7 @@ pub(crate) fn toolbar(ctx: &Context, hud: &mut Hud<'_>) {
                         ui.painter().hline(
                             rect.x_range().shrink(8.0),
                             rect.center().y,
-                            Stroke::new(1.0, theme::BORDER),
+                            Stroke::new(1.0, theme::border()),
                         );
                     }
                     let look = if hud.ui.render.tool == tool {
@@ -129,9 +129,9 @@ pub(crate) fn toolbar(ctx: &Context, hud: &mut Hud<'_>) {
                     let key = hud.settings.keymap.label(Action::RenderTool(tool));
                     if hud.settings.shortcut_letters {
                         let color = if look == Look::Accent {
-                            theme::ON_ACCENT
+                            theme::on_accent()
                         } else {
-                            theme::MUTED
+                            theme::muted()
                         };
                         ui.painter().text(
                             response.rect.right_bottom() - vec2(4.0, 3.0),

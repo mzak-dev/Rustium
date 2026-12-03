@@ -1,7 +1,7 @@
 //! Render mode, right island: the Render, Camera, Light and Output tabs.
 
 use egui::{Color32, DragValue, FontId, Grid, Response, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
-use rustium_render::{Ground, RenderStyle, Sky, TraceEngine};
+use rustium_render::{Ground, RenderStyle, Sky, Tonemapper, TraceEngine};
 
 use super::widgets::{self, Look};
 use super::{AppCommand, Hud};
@@ -32,26 +32,37 @@ fn caption(ui: &mut Ui, text: &str) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.add_space(12.0);
-        ui.label(RichText::new(text.to_uppercase()).color(theme::SUBTLE).size(10.0));
+        ui.label(RichText::new(text.to_uppercase()).color(theme::subtle()).size(10.0));
     });
 }
 
 /// Width of the label column of a property grid.
 const LABEL_WIDTH: f32 = 92.0;
-/// Colour of a message that says why something cannot be done.
-const WARNING: Color32 = Color32::from_rgb(0xf0, 0x8a, 0x72);
 
-/// A grid of labelled rows; `add_rows` gets the width the value column leaves, so fields can fill it.
+/// A grid of labelled rows; `add_rows` gets the width the value column leaves, so fields can fill it. Rows are written
+/// as label, field, `end_row`. Where the panel is narrower than [`widgets::structure::STACK_BELOW`] there is no
+/// grid and every label sits above its field instead of beside it.
 fn properties(ui: &mut Ui, id: &str, add_rows: impl FnOnce(&mut Ui, f32)) {
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
-            let field_width = (ui.available_width() - LABEL_WIDTH - 8.0).max(60.0);
-            Grid::new(id)
-                .num_columns(2)
-                .min_col_width(LABEL_WIDTH)
-                .spacing(vec2(8.0, 7.0))
-                .show(ui, |ui| add_rows(ui, field_width));
+            let stacked = widgets::structure::stacked(ui.available_width());
+            let field_width = if stacked {
+                ui.available_width().max(60.0)
+            } else {
+                (ui.available_width() - LABEL_WIDTH - 8.0).max(60.0)
+            };
+            if stacked {
+                // No grid: in a top-down layout the label simply comes above the field (and `end_row` does nothing).
+                ui.spacing_mut().item_spacing = vec2(8.0, 7.0);
+                add_rows(ui, field_width);
+            } else {
+                Grid::new(id)
+                    .num_columns(2)
+                    .min_col_width(LABEL_WIDTH)
+                    .spacing(vec2(8.0, 7.0))
+                    .show(ui, |ui| add_rows(ui, field_width));
+            }
         });
 }
 
@@ -64,9 +75,9 @@ fn number(ui: &mut Ui, width: f32, enabled: bool, drag: DragValue<'_>) -> Respon
             &mut visuals.widgets.hovered,
             &mut visuals.widgets.active,
         ] {
-            widget.bg_fill = theme::FIELD;
-            widget.weak_bg_fill = theme::FIELD;
-            widget.bg_stroke = Stroke::new(1.0, theme::FIELD_BORDER);
+            widget.bg_fill = theme::field();
+            widget.weak_bg_fill = theme::field();
+            widget.bg_stroke = Stroke::new(1.0, theme::field_border());
             widget.corner_radius = egui::CornerRadius::same(7);
         }
         ui.style_mut().override_font_id = Some(FontId::monospace(11.5));
@@ -83,13 +94,13 @@ fn select(ui: &mut Ui, width: f32, text: &str) -> Response {
     painter.rect(
         rect,
         7,
-        theme::FIELD,
+        theme::field(),
         Stroke::new(
             1.0,
             if response.hovered() {
-                theme::MUTED
+                theme::muted()
             } else {
-                theme::FIELD_BORDER
+                theme::field_border()
             },
         ),
         egui::StrokeKind::Inside,
@@ -99,12 +110,12 @@ fn select(ui: &mut Ui, width: f32, text: &str) -> Response {
         egui::Align2::LEFT_CENTER,
         text,
         FontId::proportional(12.0),
-        theme::TEXT,
+        theme::text(),
     );
     Icon::ChevronDown.paint(
         painter,
         egui::Rect::from_center_size(rect.right_center() - vec2(14.0, 0.0), vec2(11.0, 11.0)),
-        theme::MUTED,
+        theme::muted(),
     );
     response
 }
@@ -192,12 +203,12 @@ fn style_row(ui: &mut Ui, hud: &mut Hud<'_>) {
                         painter.rect(
                             rect,
                             8,
-                            Color32::from_white_alpha(15),
+                            theme::hover(),
                             Stroke::new(1.0, accent),
                             egui::StrokeKind::Inside,
                         );
                     } else if response.hovered() {
-                        painter.rect_filled(rect, 8, theme::HOVER);
+                        painter.rect_filled(rect, 8, theme::hover());
                     }
                     let dim = 1.0;
                     let origin = pos2(rect.center().x - 14.0, rect.top() + 4.0);
@@ -221,7 +232,11 @@ fn style_row(ui: &mut Ui, hud: &mut Hud<'_>) {
                         ));
                     }
                     let name = hud.tr(look.key);
-                    let text_color = if selected { Color32::WHITE } else { theme::DISABLED };
+                    let text_color = if selected {
+                        theme::text_strong()
+                    } else {
+                        theme::disabled()
+                    };
                     painter.text(
                         rect.center_bottom() - vec2(0.0, 3.0),
                         egui::Align2::CENTER_BOTTOM,
@@ -237,7 +252,7 @@ fn style_row(ui: &mut Ui, hud: &mut Hud<'_>) {
         });
     let rect = ui.available_rect_before_wrap();
     ui.painter()
-        .hline(rect.x_range(), rect.top(), Stroke::new(1.0, theme::BORDER));
+        .hline(rect.x_range(), rect.top(), Stroke::new(1.0, theme::border()));
 }
 
 fn render_tab(ui: &mut Ui, hud: &mut Hud<'_>) {
@@ -279,8 +294,17 @@ fn render_tab(ui: &mut Ui, hud: &mut Hud<'_>) {
         let button = select(ui, width, &engine);
         egui::Popup::menu(&button).show(|ui| {
             ui.set_min_width(180.0);
-            for (candidate, name, enabled) in &options {
-                ui.add_enabled_ui(*enabled, |ui| ui.selectable_value(&mut chosen, *candidate, name));
+            let items: Vec<widgets::menu::Item> = options
+                .iter()
+                .map(|(candidate, name, enabled)| {
+                    widgets::menu::Item::new(name.as_str())
+                        .selected(*candidate == chosen)
+                        .enabled(*enabled)
+                })
+                .collect();
+            if let Some(index) = widgets::menu::show(ui, egui::Id::unique("engine-menu"), &items) {
+                chosen = options[index].0;
+                ui.close();
             }
         });
         ui.end_row();
@@ -310,6 +334,14 @@ fn render_tab(ui: &mut Ui, hud: &mut Hud<'_>) {
     }
 }
 
+pub(super) fn panorama_key(projection: rustium_render::Projection) -> &'static str {
+    match projection {
+        rustium_render::Projection::View => "panorama-off",
+        rustium_render::Projection::Equirectangular => "panorama-equirect",
+        rustium_render::Projection::Cylindrical => "panorama-cylinder",
+    }
+}
+
 fn camera_tab(ui: &mut Ui, hud: &mut Hud<'_>) {
     let labels = [
         hud.tr("projection"),
@@ -324,6 +356,11 @@ fn camera_tab(ui: &mut Ui, hud: &mut Hud<'_>) {
         (ViewProjection::Orthographic, hud.tr("proj-ortho")),
         (ViewProjection::Isometric, hud.tr("proj-iso")),
     ];
+    let panorama_label = hud.tr("panorama");
+    let panorama_options: Vec<(rustium_render::Projection, String)> = rustium_render::Projection::ALL
+        .iter()
+        .map(|projection| (*projection, hud.tr(panorama_key(*projection))))
+        .collect();
     let focus_hint = hud.tr("focus-hint");
     let voxel_size = hud.editor.scene.voxel_size();
     let mut focus = hud.ui.render.focus_metres(hud.camera, voxel_size);
@@ -333,6 +370,9 @@ fn camera_tab(ui: &mut Ui, hud: &mut Hud<'_>) {
         let render = &mut hud.ui.render;
         ui.label(widgets::muted(&labels[0]));
         widgets::segmented(ui, &mut projection, &options, true);
+        ui.end_row();
+        ui.label(widgets::muted(&panorama_label));
+        widgets::select::select(ui, &mut render.panorama, &panorama_options);
         ui.end_row();
         ui.label(widgets::muted(&labels[1]));
         number(
@@ -346,47 +386,114 @@ fn camera_tab(ui: &mut Ui, hud: &mut Hud<'_>) {
                 .max_decimals(0),
         );
         ui.end_row();
-        ui.label(widgets::muted(&labels[2]));
-        number(
-            ui,
-            width,
-            true,
-            DragValue::new(&mut render.exposure_ev)
-                .range(EXPOSURE_RANGE.0..=EXPOSURE_RANGE.1)
-                .speed(0.02)
-                .suffix(" EV")
-                .fixed_decimals(1),
-        );
-        ui.end_row();
-        ui.label(widgets::muted(&labels[3]));
-        widgets::switch(ui, &mut render.dof, true);
-        ui.end_row();
-        ui.label(widgets::muted(&labels[4]));
-        number(
-            ui,
-            width,
-            render.dof,
-            DragValue::new(&mut render.aperture)
-                .range(APERTURE_RANGE.0..=APERTURE_RANGE.1)
-                .speed(0.05)
-                .prefix("f/")
-                .fixed_decimals(1),
-        );
-        ui.end_row();
-        ui.label(widgets::muted(&labels[5]));
-        let response = number(
-            ui,
-            width,
-            render.dof,
-            DragValue::new(&mut focus)
-                .range(0.05..=10_000.0)
-                .speed(0.02)
-                .suffix(" m")
-                .fixed_decimals(2),
-        )
-        .on_hover_text(focus_hint);
-        focus_changed = response.changed();
-        ui.end_row();
+    });
+    let exposure_title = labels[2].clone();
+    widgets::structure::property_section(ui, "camera-exposure", &exposure_title, true, |ui| {
+        properties(ui, "camera-exposure-rows", |ui, width| {
+            let render = &mut hud.ui.render;
+            ui.label(widgets::muted(&labels[2]));
+            number(
+                ui,
+                width,
+                true,
+                DragValue::new(&mut render.exposure_ev)
+                    .range(EXPOSURE_RANGE.0..=EXPOSURE_RANGE.1)
+                    .speed(0.02)
+                    .suffix(" EV")
+                    .fixed_decimals(1),
+            );
+            ui.end_row();
+            ui.label(widgets::muted("Tonemap"));
+            let tonemappers = [
+                (Tonemapper::Aces, "ACES".to_owned()),
+                (Tonemapper::Neutral, "Neutral".to_owned()),
+                (Tonemapper::AgX, "AgX".to_owned()),
+            ];
+            widgets::segmented(ui, &mut render.tonemapper, &tonemappers, true);
+            ui.end_row();
+            ui.label(widgets::muted("White balance"));
+            number(
+                ui,
+                width,
+                true,
+                DragValue::new(&mut render.white_balance_kelvin)
+                    .range(2000.0..=12000.0)
+                    .speed(20.0)
+                    .suffix(" K")
+                    .max_decimals(0),
+            );
+            ui.end_row();
+            ui.label(widgets::muted("Bloom"));
+            number(
+                ui,
+                width,
+                true,
+                DragValue::new(&mut render.bloom)
+                    .range(0.0..=0.5)
+                    .speed(0.005)
+                    .fixed_decimals(2),
+            );
+            ui.end_row();
+        });
+    });
+    let dof_title = labels[3].clone();
+    widgets::structure::property_section(ui, "camera-dof", &dof_title, true, |ui| {
+        properties(ui, "camera-dof-rows", |ui, width| {
+            let render = &mut hud.ui.render;
+            ui.label(widgets::muted(&labels[3]));
+            widgets::switch(ui, &mut render.dof, true);
+            ui.end_row();
+            ui.label(widgets::muted(&labels[4]));
+            number(
+                ui,
+                width,
+                render.dof,
+                DragValue::new(&mut render.aperture)
+                    .range(APERTURE_RANGE.0..=APERTURE_RANGE.1)
+                    .speed(0.05)
+                    .prefix("f/")
+                    .fixed_decimals(1),
+            );
+            ui.end_row();
+            ui.label(widgets::muted("Blades"));
+            let mut blades = render.blades;
+            number(
+                ui,
+                width,
+                render.dof,
+                DragValue::new(&mut blades)
+                    .range(0..=9)
+                    .custom_formatter(|value, _| {
+                        if value < 3.0 {
+                            "Round".to_owned()
+                        } else {
+                            format!("{value:.0}")
+                        }
+                    })
+                    .custom_parser(|text| text.trim().parse::<f64>().ok().or(Some(0.0))),
+            );
+            // 1 and 2 blades make no polygon: snap to round, and jump from round straight to a triangle.
+            render.blades = match blades {
+                1 | 2 if render.blades == 0 => 3,
+                1 | 2 => 0,
+                n => n,
+            };
+            ui.end_row();
+            ui.label(widgets::muted(&labels[5]));
+            let response = number(
+                ui,
+                width,
+                render.dof,
+                DragValue::new(&mut focus)
+                    .range(0.05..=10_000.0)
+                    .speed(0.02)
+                    .suffix(" m")
+                    .fixed_decimals(2),
+            )
+            .on_hover_text(focus_hint);
+            focus_changed = response.changed();
+            ui.end_row();
+        });
     });
     if focus_changed {
         hud.ui.render.focus_m = Some(focus);
@@ -409,6 +516,15 @@ fn light_tab(ui: &mut Ui, hud: &mut Hud<'_>) {
         (Ground::Shadow, hud.tr("ground-shadow")),
     ];
     let sky_names: Vec<(Sky, String)> = Sky::ALL.iter().map(|sky| (*sky, hud.tr(sky_key(*sky)))).collect();
+    let environment_labels = [
+        hud.tr("environment"),
+        hud.tr("environment-load"),
+        hud.tr("environment-clear"),
+        hud.tr("environment-intensity"),
+        hud.tr("environment-rotation"),
+    ];
+    let mut load_environment = false;
+    let mut clear_environment = false;
     let mut sky = hud.ui.render.sky;
     let mut ground = hud.ui.render.ground;
     properties(ui, "light-tab", |ui, width| {
@@ -444,9 +560,13 @@ fn light_tab(ui: &mut Ui, hud: &mut Hud<'_>) {
             .map_or("", |(_, name)| name.as_str());
         let button = select(ui, width, current);
         egui::Popup::menu(&button).show(|ui| {
-            ui.set_min_width(140.0);
-            for (candidate, name) in &sky_names {
-                ui.selectable_value(&mut sky, *candidate, name);
+            let items: Vec<widgets::menu::Item> = sky_names
+                .iter()
+                .map(|(candidate, name)| widgets::menu::Item::new(name.as_str()).selected(*candidate == sky))
+                .collect();
+            if let Some(index) = widgets::menu::show(ui, egui::Id::unique("sky-menu"), &items) {
+                sky = sky_names[index].0;
+                ui.close();
             }
         });
         ui.end_row();
@@ -454,6 +574,61 @@ fn light_tab(ui: &mut Ui, hud: &mut Hud<'_>) {
         widgets::segmented(ui, &mut ground, &ground_options, true);
         ui.end_row();
     });
+    // The environment image has its own fold, so a long Light tab can hide what is not being edited.
+    let environment_title = environment_labels[0].clone();
+    widgets::structure::property_section(ui, "light-environment", &environment_title, true, |ui| {
+        properties(ui, "environment-rows", |ui, width| {
+            let render = &mut hud.ui.render;
+            ui.label(widgets::muted(&environment_labels[0]));
+            ui.horizontal(|ui| {
+                let loaded = render.environment_name.is_some();
+                let text = render
+                    .environment_name
+                    .clone()
+                    .unwrap_or_else(|| environment_labels[1].clone());
+                if widgets::text_button(ui, &text, 24.0, widgets::Look::Plain, true).clicked() {
+                    load_environment = true;
+                }
+                if loaded
+                    && widgets::text_button(ui, &environment_labels[2], 24.0, widgets::Look::Plain, true).clicked()
+                {
+                    clear_environment = true;
+                }
+            });
+            ui.end_row();
+            if render.environment_name.is_some() {
+                ui.label(widgets::muted(&environment_labels[3]));
+                number(
+                    ui,
+                    width,
+                    true,
+                    DragValue::new(&mut render.env_intensity)
+                        .range(0.0..=20.0)
+                        .speed(0.02)
+                        .fixed_decimals(2),
+                );
+                ui.end_row();
+                ui.label(widgets::muted(&environment_labels[4]));
+                number(
+                    ui,
+                    width,
+                    true,
+                    DragValue::new(&mut render.env_rotation_degrees)
+                        .range(-180.0..=180.0)
+                        .speed(0.5)
+                        .suffix("°")
+                        .max_decimals(0),
+                );
+                ui.end_row();
+            }
+        });
+    });
+    if load_environment {
+        hud.send(AppCommand::LoadEnvironment);
+    }
+    if clear_environment {
+        hud.send(AppCommand::ClearEnvironment);
+    }
     hud.ui.render.sky = sky;
     hud.ui.render.ground = ground;
 }
@@ -493,6 +668,7 @@ fn output_tab(ui: &mut Ui, hud: &mut Hud<'_>) {
     ];
     let format_options = [
         (ImageFormat::Png, "PNG".to_owned()),
+        (ImageFormat::Png16, "PNG 16".to_owned()),
         (ImageFormat::Exr, "EXR".to_owned()),
         (ImageFormat::Mp4, "MP4".to_owned()),
     ];
@@ -554,7 +730,7 @@ fn output_tab(ui: &mut Ui, hud: &mut Hud<'_>) {
         ui.end_row();
         if let Some(text) = &problem_text {
             ui.label("");
-            ui.add(egui::Label::new(RichText::new(text).color(WARNING).size(11.0)).wrap());
+            ui.add(egui::Label::new(RichText::new(text).color(theme::error()).size(11.0)).wrap());
             ui.end_row();
         }
         ui.label(widgets::muted(&labels[1]));
@@ -571,24 +747,30 @@ fn output_tab(ui: &mut Ui, hud: &mut Hud<'_>) {
             widgets::segmented(ui, &mut backdrop, &backdrop_options, true);
         }
         ui.end_row();
-        ui.label(widgets::muted(&labels[3]));
-        number(
-            ui,
-            width,
-            video,
-            DragValue::new(&mut render.turntable_frames)
-                .range(TURNTABLE_RANGE.0..=TURNTABLE_RANGE.1)
-                .speed(0.5)
-                .custom_formatter(frames_format)
-                .custom_parser(|text| {
-                    text.trim()
-                        .split(|c: char| !c.is_ascii_digit())
-                        .find(|part| !part.is_empty())
-                        .and_then(|digits| digits.parse().ok())
-                }),
-        )
-        .on_disabled_hover_text(&video_only);
-        ui.end_row();
+    });
+    let turntable_title = labels[3].clone();
+    widgets::structure::property_section(ui, "output-turntable", &turntable_title, true, |ui| {
+        properties(ui, "output-turntable-rows", |ui, width| {
+            let render = &mut hud.ui.render;
+            ui.label(widgets::muted(&labels[3]));
+            number(
+                ui,
+                width,
+                video,
+                DragValue::new(&mut render.turntable_frames)
+                    .range(TURNTABLE_RANGE.0..=TURNTABLE_RANGE.1)
+                    .speed(0.5)
+                    .custom_formatter(frames_format)
+                    .custom_parser(|text| {
+                        text.trim()
+                            .split(|c: char| !c.is_ascii_digit())
+                            .find(|part| !part.is_empty())
+                            .and_then(|digits| digits.parse().ok())
+                    }),
+            )
+            .on_disabled_hover_text(&video_only);
+            ui.end_row();
+        });
     });
     hud.ui.render.format = format;
     hud.ui.render.backdrop = backdrop;
@@ -609,9 +791,9 @@ fn output_tab(ui: &mut Ui, hud: &mut Hud<'_>) {
             let fill = if !enabled {
                 Color32::TRANSPARENT
             } else if response.hovered() {
-                theme::HOVER
+                theme::hover()
             } else {
-                theme::ACTIVE
+                theme::active()
             };
             ui.painter().rect_filled(rect, 7, fill);
             ui.painter().text(
@@ -619,7 +801,11 @@ fn output_tab(ui: &mut Ui, hud: &mut Hud<'_>) {
                 egui::Align2::CENTER_CENTER,
                 label,
                 FontId::proportional(12.0),
-                if enabled { Color32::WHITE } else { theme::DISABLED },
+                if enabled {
+                    theme::text_strong()
+                } else {
+                    theme::disabled()
+                },
             );
             response
         };
@@ -639,7 +825,7 @@ fn output_tab(ui: &mut Ui, hud: &mut Hud<'_>) {
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(12, 0))
             .show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(message).color(theme::SOFT).size(11.0)).wrap());
+                ui.add(egui::Label::new(RichText::new(message).color(theme::soft()).size(11.0)).wrap());
             });
     }
 }
@@ -662,13 +848,13 @@ fn job_progress(ui: &mut Ui, hud: &mut Hud<'_>) {
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         ui.add_space(12.0);
-        ui.label(RichText::new(status).color(theme::SOFT).size(11.0));
+        ui.label(RichText::new(status).color(theme::soft()).size(11.0));
     });
     ui.horizontal(|ui| {
         ui.add_space(12.0);
         let width = ui.available_width() - 12.0 - 72.0;
         let (rect, _) = ui.allocate_exact_size(vec2(width.max(40.0), 6.0), Sense::hover());
-        ui.painter().rect_filled(rect, 3, Color32::from_white_alpha(26));
+        ui.painter().rect_filled(rect, 3, theme::hover());
         let filled = egui::Rect::from_min_size(rect.min, vec2(rect.width() * fraction, rect.height()));
         ui.painter().rect_filled(filled, 3, hud.accent());
         if widgets::text_button(ui, &cancel_label, 24.0, Look::Plain, true).clicked() {
@@ -676,4 +862,43 @@ fn job_progress(ui: &mut Ui, hud: &mut Hud<'_>) {
         }
     });
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Positions of the label and the field of the first row for a panel `width` wide.
+    fn first_row(width: f32) -> (egui::Rect, egui::Rect) {
+        let ctx = egui::Context::default();
+        let mut rects = None;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_max_width(width);
+            properties(ui, "test-rows", |ui, _| {
+                let label = ui.label("Exposure");
+                let field = ui.add(egui::Button::new("1.0"));
+                ui.end_row();
+                ui.label("Second");
+                ui.add(egui::Button::new("2.0"));
+                ui.end_row();
+                rects = Some((label.rect, field.rect));
+            });
+        });
+        output.textures_delta.clear();
+        rects.unwrap()
+    }
+
+    #[test]
+    fn a_narrow_panel_puts_the_label_above_the_field() {
+        let (label, field) = first_row(220.0);
+        assert!(field.top() >= label.bottom() - 0.5, "{label:?} {field:?}");
+        assert!((field.left() - label.left()).abs() < 0.5);
+    }
+
+    #[test]
+    fn a_wide_panel_keeps_the_label_beside_the_field() {
+        let (label, field) = first_row(400.0);
+        assert!(field.left() >= label.right(), "{label:?} {field:?}");
+        assert!((field.center().y - label.center().y).abs() < 6.0);
+    }
 }

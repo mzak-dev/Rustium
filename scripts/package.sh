@@ -6,7 +6,8 @@
 # Expects `cargo build --release --locked -p rustium-app --target <target>` to have run. Writes
 # `<out-dir>/rustium-v<version>-<target>.zip` on Windows targets and `.tar.gz` elsewhere, each with the binary,
 # LICENSE, README.md and CHANGELOG.md in a `rustium-v<version>-<target>/` folder, and prints the archive path.
-# Fonts, icons and locales are compiled into the binary, so nothing else has to ship next to it.
+# Fonts, icons and locales are compiled into the binary, so nothing else has to ship next to it, except Intel Open
+# Image Denoise: when OIDN_DIR names a folder laid out by `scripts/fetch-oidn.sh`, it is copied in as `oidn/`.
 set -euo pipefail
 
 if [[ $# -ne 3 ]]; then
@@ -32,6 +33,13 @@ trap 'rm -rf "$staging"' EXIT
 mkdir "$staging/$name"
 cp "$binary" LICENSE README.md "$staging/$name/"
 [[ -f CHANGELOG.md ]] && cp CHANGELOG.md "$staging/$name/"
+if [[ -n ${OIDN_DIR:-} ]]; then
+  if [[ ! -d $OIDN_DIR ]]; then
+    echo "error: OIDN_DIR=$OIDN_DIR is not a folder; run scripts/fetch-oidn.sh first" >&2
+    exit 1
+  fi
+  cp -R "$OIDN_DIR" "$staging/$name/oidn"
+fi
 
 if [[ $target == *windows* ]]; then
   archive="$out_dir/$name.zip"

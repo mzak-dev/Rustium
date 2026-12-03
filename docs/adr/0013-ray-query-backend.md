@@ -6,7 +6,7 @@ Render mode has two interchangeable traversals behind `trace_scene_hit()` and `o
 
 - **Triangles from the greedy mesh**: the shape ADR 0001 sketched, and what RT cores are fastest at. But every voxel edit rebuilds the BLAS, the hit then needs a second lookup to find the voxel and its Color, and triangles cannot describe a voxel's interior for haze.
 - **One box per voxel run or per greedy box**: tighter than a chunk box, so fewer DDA steps per ray, but the box count grows with surface complexity and every edit rebuilds the structure.
-- **Hardware only**: simplest shader, but experimental, Vulkan-only today, and missing on many GPUs.
+- **Hardware only**: simplest shader, but experimental and missing on many GPUs.
 
 ## Consequences
 
@@ -16,3 +16,9 @@ Render mode has two interchangeable traversals behind `trace_scene_hit()` and `o
 - Chunk boxes are slightly larger than their chunk (0.01 voxels) so rays grazing a chunk face are not lost to rounding in the hardware test.
 - The traversal is chosen when a `PathTracer` is built; changing the setting rebuilds it and uploads the Scene again.
 - On lavapipe (a CPU Vulkan driver that emulates ray query) hardware is slower than the DDA; the tests there prove equal images, not speed. Speed on RT hardware is still to be measured.
+
+## Update for wgpu 30
+
+- **Backends.** The `EXPERIMENTAL_RAY_QUERY` documentation in `wgpu-types` still says Vulkan only, but `wgpu-hal` 30 also reports it on DirectX 12 (ray tracing tier 1.1 and shader model 6.5, `dx12/adapter.rs`) and on Metal (when the device supports ray tracing, `metal/adapter.rs`). The device request already asks for the feature only when the adapter lists it, so no code changes; the three backends have to be measured separately (see the plan in `docs/plans/rework-ui-i-renderera.md`, Phase 2).
+- **Boxes.** The chunk boxes are `BlasAabbGeometry` (procedural geometry, 24-byte stride of two `vec3<f32>`), which is the geometry kind wgpu 30 offers for hits that the shader finds itself; no triangles are involved.
+- **Limits.** `max_blas_primitive_count`, `max_blas_geometry_count` and `max_tlas_instance_count` are taken from the adapter in `request_device`, as are `max_storage_buffer_binding_size` and `max_buffer_size`, so the chunk pool is no longer capped by wgpu's 128 MiB default (4096 chunks).

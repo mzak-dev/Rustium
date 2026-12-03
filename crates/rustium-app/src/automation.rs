@@ -391,6 +391,7 @@ fn apply_brush(
         brush: Brush {
             kind: BrushKind::Voxel,
             size,
+            extent: None,
         },
         end: None,
         mirror: Mirror::default(),

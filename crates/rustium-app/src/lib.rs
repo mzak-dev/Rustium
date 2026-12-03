@@ -17,6 +17,8 @@ mod cursor;
 mod edit_anim;
 mod editor;
 mod effects_preview;
+#[cfg(not(target_arch = "wasm32"))]
+mod environment_file;
 mod files;
 mod hud;
 mod i18n;
@@ -24,6 +26,8 @@ mod icons;
 mod keymap;
 mod logging;
 mod mcp;
+#[cfg_attr(target_arch = "wasm32", expect(dead_code, reason = "a page has no worker thread"))]
+mod mesh_worker;
 mod recent;
 // The browser has no render jobs; its module only keeps the interface's job slot compiling.
 #[cfg_attr(target_arch = "wasm32", path = "render_job/web.rs")]

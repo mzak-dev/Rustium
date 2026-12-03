@@ -11,7 +11,7 @@ use std::{fs, thread};
 
 #[cfg(not(target_arch = "wasm32"))]
 use color_eyre::eyre::WrapErr;
-use egui::{Color32, ComboBox, Context, RichText, Stroke, Ui, vec2};
+use egui::{Color32, Context, RichText, Stroke, Ui, vec2};
 use fluent_bundle::FluentValue;
 use tracing::warn;
 
@@ -67,19 +67,16 @@ pub(crate) fn show(ui: &mut Ui, hud: &mut Hud<'_>) {
 
     super::settings_window::row(ui, &i18n.tr("setting-keymap"), None, |ui| {
         let custom = !hud.settings.keymap.is_default();
-        let selected = if custom { "keymap-custom" } else { "keymap-default" };
-        ComboBox::from_id_salt("keymap-preset")
-            .selected_text(i18n.tr(selected))
-            .width(170.0)
-            .show_ui(ui, |ui| {
-                if ui.selectable_label(!custom, i18n.tr("keymap-default")).clicked() {
-                    hud.settings.keymap.reset();
-                    hud.ui.keymap_ui.pending = None;
-                }
-                if custom {
-                    ui.add_enabled(false, egui::Button::selectable(true, i18n.tr("keymap-custom")));
-                }
-            });
+        // "Custom" is shown only while the keymap differs from the default, and picking Default resets it.
+        let mut chosen = u8::from(custom);
+        let mut options = vec![(0_u8, i18n.tr("keymap-default"))];
+        if custom {
+            options.push((1, i18n.tr("keymap-custom")));
+        }
+        if widgets::select::select(ui, &mut chosen, &options) && chosen == 0 {
+            hud.settings.keymap.reset();
+            hud.ui.keymap_ui.pending = None;
+        }
     });
 
     ui.add_space(8.0);
@@ -110,7 +107,7 @@ pub(crate) fn show(ui: &mut Ui, hud: &mut Hud<'_>) {
         ui.label(
             RichText::new(i18n.tr(group.message_key()).to_uppercase())
                 .size(10.0)
-                .color(theme::SUBTLE),
+                .color(theme::subtle()),
         );
         ui.add_space(2.0);
         // One grid per pair keeps the conflict banner right under the row that is being rebound.
@@ -219,7 +216,7 @@ fn binding(ui: &mut Ui, hud: &mut Hud<'_>, action: Action) {
             } else {
                 (Color32::from_white_alpha(15), Color32::from_white_alpha(46))
             };
-            let chip = egui::Button::new(widgets::mono(text, 11.0).color(theme::TEXT))
+            let chip = egui::Button::new(widgets::mono(text, 11.0).color(theme::text()))
                 .fill(fill)
                 .stroke(Stroke::new(1.0, stroke))
                 .corner_radius(6)
@@ -241,7 +238,7 @@ fn mouse_bindings(ui: &mut Ui, i18n: &I18n) {
     ui.label(
         RichText::new(i18n.tr("binding-group-mouse").to_uppercase())
             .size(10.0)
-            .color(theme::SUBTLE),
+            .color(theme::subtle()),
     );
     ui.add_space(2.0);
     egui::Grid::new("mouse-bindings")
@@ -255,7 +252,7 @@ fn mouse_bindings(ui: &mut Ui, i18n: &I18n) {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // The same chip as the key bindings, only not clickable.
                         ui.add(
-                            egui::Button::new(widgets::mono(key, 11.0).color(theme::TEXT))
+                            egui::Button::new(widgets::mono(key, 11.0).color(theme::text()))
                                 .fill(Color32::from_white_alpha(15))
                                 .stroke(Stroke::new(1.0, Color32::from_white_alpha(46)))
                                 .corner_radius(6)

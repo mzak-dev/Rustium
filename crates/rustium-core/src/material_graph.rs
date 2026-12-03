@@ -262,7 +262,7 @@ fn to_byte(channel: f32) -> u8 {
 const SURFACE_METALLIC: usize = 1;
 const SURFACE_ROUGHNESS: usize = 2;
 const SURFACE_EMISSION: usize = 4;
-const SURFACE_EMISSION_STRENGTH: usize = 5;
+const SURFACE_EMISSION_STRENGTH: u8 = 5;
 const SURFACE_TRANSMISSION: usize = 6;
 const SURFACE_TRANSMISSION_SOCKET: u8 = 6;
 const SURFACE_IOR: usize = 7;
@@ -404,6 +404,25 @@ impl MaterialGraph {
     /// The link feeding `input`, if any.
     pub fn link_to(&self, input: InputRef) -> Option<&Link> {
         self.links.iter().find(|link| link.to == input)
+    }
+
+    /// Whether voxels with this Material can light their surroundings: the Surface's Emission strength is above zero,
+    /// or something is linked to it. A linked strength is a procedural pattern whose glowing places only evaluating it
+    /// can tell, so the renderer lists such voxels as lights and samples the pattern at the chosen point.
+    pub fn emits_light(&self) -> bool {
+        self.emission_strength_is_linked() || self.surface_constants().emission_strength > 0.0
+    }
+
+    /// Whether something is linked to the Surface's Emission strength, so no single number says how bright it is.
+    pub fn emission_strength_is_linked(&self) -> bool {
+        let Some(node) = self.surface_output() else {
+            return false;
+        };
+        self.link_to(InputRef {
+            node: node.id,
+            socket: SURFACE_EMISSION_STRENGTH,
+        })
+        .is_some()
     }
 
     /// The Surface output node; every valid graph has exactly one.
@@ -618,7 +637,7 @@ impl MaterialGraph {
             roughness: float(SURFACE_ROUGHNESS, SurfaceConstants::MATTE.roughness),
             metallic: float(SURFACE_METALLIC, 0.0),
             emission_color,
-            emission_strength: float(SURFACE_EMISSION_STRENGTH, 0.0),
+            emission_strength: float(usize::from(SURFACE_EMISSION_STRENGTH), 0.0),
             transmission: float(SURFACE_TRANSMISSION, 0.0),
             ior: float(SURFACE_IOR, SurfaceConstants::MATTE.ior),
         }
@@ -646,7 +665,10 @@ impl MaterialGraph {
             SURFACE_EMISSION,
             InputValue::Color(surface.emission_color.map(|c| f32::from(c) / 255.0)),
         );
-        set(SURFACE_EMISSION_STRENGTH, InputValue::Float(surface.emission_strength));
+        set(
+            usize::from(SURFACE_EMISSION_STRENGTH),
+            InputValue::Float(surface.emission_strength),
+        );
         set(SURFACE_TRANSMISSION, InputValue::Float(surface.transmission));
         set(SURFACE_IOR, InputValue::Float(surface.ior));
         node.inputs != before
@@ -656,6 +678,25 @@ impl MaterialGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_material_emits_light_by_a_constant_or_by_a_link_to_the_strength() {
+        let dark = MaterialGraph::from_constants("dark", SurfaceConstants::MATTE);
+        assert!(!dark.emits_light());
+        let mut linked = MaterialGraph::from_constants("linked", SurfaceConstants::MATTE);
+        let value = linked.push_node(GraphNodeKind::Value, [0.0, 0.0]);
+        let surface = linked.surface_output().unwrap().id;
+        linked.push_link(value, 0, surface, SURFACE_EMISSION_STRENGTH);
+        assert!(linked.emits_light(), "a strength fed by a link may glow somewhere");
+        let glowing = MaterialGraph::from_constants(
+            "glow",
+            SurfaceConstants {
+                emission_strength: 2.0,
+                ..SurfaceConstants::MATTE
+            },
+        );
+        assert!(glowing.emits_light());
+    }
 
     #[test]
     fn sanitized_clamps_every_parameter_and_replaces_nan() {

@@ -59,6 +59,17 @@ The highest bump among the commits since the last `v*` tag wins. All crates shar
 
 The approval is given by `github-actions[bot]`, a different identity from the app that opened the PR (GitHub does not let authors approve their own PRs). CI still has to pass before the PR can merge.
 
+## Open Image Denoise in the packages
+
+Every package carries Intel Open Image Denoise (Apache 2.0) in an `oidn/` folder next to the binary: the CPU device and
+the GPU devices the platform archive has (CUDA, HIP and SYCL on Windows and Linux, Metal on macOS) with oneTBB, and the
+licences in `oidn/doc/`. The release job runs `scripts/fetch-oidn.sh <target> <dir>`, which downloads the pinned archive
+from the OIDN GitHub release and checks its SHA-256, builds the app with `--features oidn` and gives `scripts/package.sh`
+the folder through `OIDN_DIR`. The editor looks for the library in `RUSTIUM_OIDN_LIB`, then in `oidn/` beside the
+binary, then by its system name; finished renders use it when it loads and fall back to the built-in denoiser when not.
+To update OIDN change the version and the four SHA-256 values in `scripts/fetch-oidn.sh`. The packages grow by about
+50 MB each.
+
 ## One-time setup
 
 1. **Create a GitHub App** (Settings → Developer settings → GitHub Apps → New), e.g. `rustium-release`. No webhook. Repository permissions: *Contents: Read and write*, *Pull requests: Read and write* (Metadata: read is implied). Install it on this repository only. The workflows need it because pushes made with `GITHUB_TOKEN` do not start other workflows (the release PR would never get CI), and because `github-actions[bot]` cannot approve a PR it opened itself.

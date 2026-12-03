@@ -88,15 +88,15 @@ pub(crate) fn show(ctx: &Context, hud: &mut Hud<'_>) {
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
             let (_, backdrop) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(screen, 0, theme::SCRIM);
+            ui.painter().rect_filled(screen, 0, theme::scrim());
             if loading.is_none() && (backdrop.clicked() || ui.input(|input| input.key_pressed(Key::Escape))) {
                 hud.ui.splash_open = false;
             }
             ui.painter().rect(
                 card,
                 16,
-                theme::PANEL_SOLID,
-                Stroke::new(1.0, theme::BORDER),
+                theme::panel_solid(),
+                Stroke::new(1.0, theme::border()),
                 StrokeKind::Inside,
             );
             ui.scope_builder(UiBuilder::new().max_rect(card).sense(Sense::click()), |ui| {
@@ -260,7 +260,7 @@ fn right_side(ui: &mut egui::Ui, hud: &mut Hud<'_>, card: Rect, load: f32) {
         let close_color = if close_response.hovered() {
             Color32::WHITE
         } else {
-            theme::MUTED
+            theme::muted()
         };
         Icon::Close.paint(ui.painter(), close.shrink(6.0), close_color);
         if close_response.on_hover_text(hud.tr("splash-close")).clicked() {
@@ -276,17 +276,21 @@ fn right_side(ui: &mut egui::Ui, hud: &mut Hud<'_>, card: Rect, load: f32) {
             RichText::new(hud.tr("app-name"))
                 .font(theme::bold(title))
                 .line_height(Some(title))
-                .color(theme::TEXT),
+                .color(theme::text()),
         );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(hud.tr("splash-subtitle")).color(theme::MUTED).size(13.0));
+            ui.label(
+                RichText::new(hud.tr("splash-subtitle"))
+                    .color(theme::muted())
+                    .size(13.0),
+            );
             egui::Frame::new()
                 .stroke(Stroke::new(1.0, Color32::from_white_alpha(36)))
                 .corner_radius(5)
                 .inner_margin(egui::Margin::symmetric(6, 2))
                 .show(ui, |ui| {
-                    ui.label(widgets::mono(env!("CARGO_PKG_VERSION"), 11.0).color(theme::MUTED))
+                    ui.label(widgets::mono(env!("CARGO_PKG_VERSION"), 11.0).color(theme::muted()))
                 });
         });
         ui.add_space(26.0);
@@ -343,7 +347,7 @@ fn right_side(ui: &mut egui::Ui, hud: &mut Hud<'_>, card: Rect, load: f32) {
                 ui.label(
                     RichText::new(hud.tr("splash-recent").to_uppercase())
                         .size(10.0)
-                        .color(theme::SUBTLE),
+                        .color(theme::subtle()),
                 );
             });
         ui.add_space(4.0);
@@ -363,7 +367,7 @@ fn right_side(ui: &mut egui::Ui, hud: &mut Hud<'_>, card: Rect, load: f32) {
         hud.accent(),
     );
     let step = STEPS[loading.map_or(STEPS.len() - 1, |loading| loading.step.min(STEPS.len() - 1))];
-    let status_color = if ready { theme::TEXT } else { theme::MUTED };
+    let status_color = if ready { theme::text() } else { theme::muted() };
     ui.painter().text(
         pos2(content.left(), content.bottom() - 10.0),
         Align2::LEFT_CENTER,
@@ -399,7 +403,11 @@ fn recent_list(ui: &mut egui::Ui, hud: &mut Hud<'_>, max_height: f32) {
         if max_height < 18.0 {
             return;
         }
-        ui.label(RichText::new(hud.tr("splash-no-recent")).size(12.0).color(theme::MUTED));
+        ui.label(
+            RichText::new(hud.tr("splash-no-recent"))
+                .size(12.0)
+                .color(theme::muted()),
+        );
         return;
     }
     let mut chosen = None;
@@ -408,12 +416,12 @@ fn recent_list(ui: &mut egui::Ui, hud: &mut Hud<'_>, max_height: f32) {
         for item in &hud.ui.recent {
             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
             let (name_color, note_color) = if item.exists {
-                (theme::TEXT, theme::SUBTLE)
+                (theme::text(), theme::subtle())
             } else {
-                (theme::DISABLED, theme::DISABLED)
+                (theme::disabled(), theme::disabled())
             };
             if response.hovered() {
-                ui.painter().rect_filled(rect, 7, theme::HOVER);
+                ui.painter().rect_filled(rect, 7, theme::hover());
             }
             Icon::Cube.paint(
                 ui.painter(),
@@ -473,12 +481,12 @@ fn action(
         (_, false, _) => (
             Color32::from_white_alpha(8),
             Color32::from_white_alpha(20),
-            theme::DISABLED,
+            theme::disabled(),
         ),
         (Look::Accent, true, hovered) => (
             if hovered { accent.gamma_multiply(1.08) } else { accent },
             accent,
-            theme::ON_ACCENT,
+            theme::on_accent(),
         ),
         (_, true, true) => (
             Color32::from_white_alpha(28),
@@ -488,7 +496,7 @@ fn action(
         (_, true, false) => (
             Color32::from_white_alpha(13),
             Color32::from_white_alpha(31),
-            theme::TEXT,
+            theme::text(),
         ),
     };
     ui.painter()

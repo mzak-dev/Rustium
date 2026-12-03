@@ -54,7 +54,7 @@ pub(crate) fn tabs(ui: &mut Ui, hud: &mut Hud<'_>) {
     });
     let rect = ui.available_rect_before_wrap();
     ui.painter()
-        .hline(rect.x_range(), rect.top(), Stroke::new(1.0, theme::BORDER));
+        .hline(rect.x_range(), rect.top(), Stroke::new(1.0, theme::border()));
 }
 
 /// The body of the selected tab.
@@ -67,7 +67,7 @@ pub(crate) fn content(ui: &mut Ui, hud: &mut Hud<'_>) {
 }
 
 fn note(ui: &mut Ui, text: String) {
-    ui.label(RichText::new(text).color(theme::SUBTLE).size(11.0));
+    ui.label(RichText::new(text).color(theme::subtle()).size(11.0));
 }
 
 fn padded<R>(ui: &mut Ui, top: i8, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -104,7 +104,7 @@ fn node_tab(ui: &mut Ui, hud: &mut Hud<'_>) {
                     "effects-selected-count",
                     &[("count", FluentValue::from(i64::try_from(many.len()).unwrap_or(0)))],
                 );
-                ui.label(RichText::new(count).font(theme::bold(13.0)).color(theme::TEXT));
+                ui.label(RichText::new(count).font(theme::bold(13.0)).color(theme::text()));
             });
             node_actions(ui, hud, None);
         }
@@ -130,12 +130,12 @@ fn single_node(ui: &mut Ui, hud: &mut Hud<'_>, node: &GraphNode) {
                     node.name.clone()
                 })
                 .font(theme::bold(15.0))
-                .color(theme::TEXT),
+                .color(theme::text()),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     RichText::new(category_label(hud, spec.category))
-                        .color(theme::SUBTLE)
+                        .color(theme::subtle())
                         .size(11.0),
                 );
             });
@@ -143,7 +143,7 @@ fn single_node(ui: &mut Ui, hud: &mut Hud<'_>, node: &GraphNode) {
         ui.add_space(4.0);
         ui.label(
             RichText::new(kind_description(hud, node.kind))
-                .color(theme::MUTED)
+                .color(theme::muted())
                 .size(11.0),
         );
     });
@@ -250,7 +250,7 @@ fn input_row(
             } else {
                 hud.tr("effects-auto")
             };
-            ui.label(RichText::new(text).color(theme::SUBTLE).size(11.0));
+            ui.label(RichText::new(text).color(theme::subtle()).size(11.0));
             ui.end_row();
             None
         }
@@ -299,17 +299,7 @@ fn param_row(
             if labels.len() <= 3 {
                 widgets::segmented(ui, &mut chosen, &labels, true).then_some(ParamValue::Choice(chosen))
             } else {
-                let selected = labels
-                    .get(usize::try_from(*current).unwrap_or(0))
-                    .map_or_else(String::new, |(_, label)| label.clone());
-                let mut changed = false;
-                egui::ComboBox::from_id_salt(("choice", node.get(), index))
-                    .selected_text(selected)
-                    .show_ui(ui, |ui| {
-                        for (id, label) in &labels {
-                            changed |= ui.selectable_value(&mut chosen, *id, label).changed();
-                        }
-                    });
+                let changed = widgets::select::select(ui, &mut chosen, &labels);
                 changed.then_some(ParamValue::Choice(chosen))
             }
         }
@@ -450,10 +440,10 @@ fn sized_button(ui: &mut Ui, text: &str, width: f32, look: Look, enabled: bool) 
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(vec2(width, 32.0), sense);
     let (fill, foreground) = match (enabled, look) {
-        (false, _) => (Color32::TRANSPARENT, theme::DISABLED),
-        (true, Look::Accent) => (ui.visuals().selection.bg_fill, theme::ON_ACCENT),
-        (true, _) if response.hovered() => (theme::ACTIVE, Color32::WHITE),
-        (true, _) => (theme::HOVER, Color32::WHITE),
+        (false, _) => (Color32::TRANSPARENT, theme::disabled()),
+        (true, Look::Accent) => (ui.visuals().selection.bg_fill, theme::on_accent()),
+        (true, _) if response.hovered() => (theme::active(), Color32::WHITE),
+        (true, _) => (theme::hover(), Color32::WHITE),
     };
     ui.painter().rect_filled(rect, 7, fill);
     ui.painter().text(
@@ -485,7 +475,7 @@ fn library_tab(ui: &mut Ui, hud: &mut Hud<'_>) {
         padded(ui, 0, |ui| {
             ui.label(
                 RichText::new(category_label(hud, category).to_uppercase())
-                    .color(theme::SUBTLE)
+                    .color(theme::subtle())
                     .size(10.0),
             );
         });
@@ -521,7 +511,7 @@ fn drag_ghost(ui: &mut Ui, hud: &mut Hud<'_>, inspector: egui::Rect) {
                 .interactable(false)
                 .show(&ctx, |ui| {
                     theme::island().inner_margin(6).show(ui, |ui| {
-                        ui.label(RichText::new(kind_label(hud, kind)).color(theme::TEXT));
+                        ui.label(RichText::new(kind_label(hud, kind)).color(theme::text()));
                     });
                 });
         }
@@ -675,8 +665,8 @@ fn number_field(ui: &mut Ui, value: &mut f32, range: (f32, f32), decimals: usize
 
 fn number_box(ui: &mut Ui, value: &mut f64, range: (f64, f64), decimals: usize, speed: f64) -> bool {
     egui::Frame::new()
-        .fill(theme::FIELD)
-        .stroke(Stroke::new(1.0, theme::FIELD_BORDER))
+        .fill(theme::field())
+        .stroke(Stroke::new(1.0, theme::field_border()))
         .corner_radius(7)
         .inner_margin(egui::Margin::symmetric(8, 3))
         .show(ui, |ui| {

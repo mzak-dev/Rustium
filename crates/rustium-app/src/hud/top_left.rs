@@ -1,11 +1,9 @@
-//! Top-left island: logo (opens the start screen), main menu and Mode switch. Dragging it moves the window.
+//! Top-left island: the Mode switch. Dragging it moves the window.
 
-use egui::load::SizedTexture;
-use egui::{Align2, Context, Image, PopupCloseBehavior, vec2};
+use egui::{Align2, Context, PopupCloseBehavior, vec2};
 
 use super::widgets::{self, Look};
 use super::{AppCommand, Hud, Intro, MARGIN, Mode, Place, TOP_BAR_HEIGHT, island};
-use crate::icons::Icon;
 use crate::keymap::Action;
 use crate::settings_window::Section;
 use crate::theme;
@@ -15,7 +13,7 @@ pub(crate) fn show(ctx: &Context, hud: &mut Hud<'_>) {
         ctx,
         hud,
         "top-left",
-        Place::Anchor(Align2::LEFT_TOP, vec2(MARGIN, MARGIN)),
+        Place::Anchor(Align2::LEFT_TOP, vec2(MARGIN, MARGIN + super::TITLE_HEIGHT)),
         Intro {
             delay: 0.0,
             from: vec2(0.0, -16.0),
@@ -25,35 +23,30 @@ pub(crate) fn show(ctx: &Context, hud: &mut Hud<'_>) {
             ui.set_height(TOP_BAR_HEIGHT - 8.0);
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let logo = SizedTexture::new(hud.logo.id(), vec2(32.0, 32.0));
-                let brand = ui
-                    .add(
-                        egui::Button::image_and_text(
-                            Image::from_texture(logo),
-                            egui::RichText::new(hud.tr("app-name")).font(theme::bold(13.0)),
-                        )
-                        .frame(false),
-                    )
-                    .on_hover_text(hud.tr("start-screen"));
-                if brand.clicked() {
-                    hud.ui.splash_open = true;
-                    hud.ui.splash_opened_at = None;
-                }
-                let menu_button =
-                    widgets::icon_button(ui, Icon::Menu, 32.0, Look::Plain, true).on_hover_text(hud.tr("main-menu"));
-                main_menu(&menu_button, hud);
-                widgets::divider(ui, 32.0);
                 let current = hud.ui.mode;
                 let look = |mode| if current == mode { Look::On } else { Look::Plain };
                 if widgets::text_button(ui, &hud.tr("mode-model"), 32.0, look(Mode::Model), true).clicked() {
                     hud.editor.release();
+                    // Coming from World, edit the Model that is selected.
+                    if hud.ui.mode == Mode::World
+                        && let [node] = hud.editor.node_selection[..]
+                    {
+                        hud.editor.step_in(node);
+                    }
+                    hud.editor.tool = crate::editor::Tool::Attach;
                     hud.ui.mode = Mode::Model;
                 }
-                if widgets::text_button(ui, &hud.tr("mode-effects"), 32.0, look(Mode::Effects), true).clicked()
-                    && hud.ui.mode != Mode::Effects
-                {
+                if widgets::text_button(ui, &hud.tr("mode-world"), 32.0, look(Mode::World), true).clicked() {
                     hud.editor.release();
-                    hud.ui.mode = Mode::Effects;
+                    // World works on whole Models: leave the Model that has the Focus and pick Select.
+                    while hud.editor.focus_is_model() && hud.editor.step_out() {}
+                    hud.editor.tool = crate::editor::Tool::SelectBox;
+                    hud.ui.mode = Mode::World;
+                }
+                // The node editor is advanced: it only shows in the switch while open, and opens from the command
+                // palette ("Material nodes…").
+                if current == Mode::Effects {
+                    widgets::text_button(ui, &hud.tr("mode-effects"), 32.0, Look::On, true);
                 }
                 if widgets::text_button(ui, &hud.tr("mode-render"), 32.0, look(Mode::Render), true).clicked()
                     && hud.ui.mode != Mode::Render
@@ -77,101 +70,90 @@ pub(crate) fn show(ctx: &Context, hud: &mut Hud<'_>) {
     }
 }
 
-fn main_menu(button: &egui::Response, hud: &mut Hud<'_>) {
+/// What a row of the main menu does.
+#[derive(Clone, Copy)]
+enum Entry {
+    Send(fn() -> AppCommand),
+    Settings,
+    StartScreen,
+}
+
+pub(super) fn main_menu(button: &egui::Response, hud: &mut Hud<'_>) {
+    let key = |action: Action| hud.settings.keymap.label(action);
+    let mut rows: Vec<(widgets::menu::Item, Entry)> = vec![
+        (
+            widgets::menu::Item::new(hud.tr("menu-new")).hint(key(Action::NewScene)),
+            Entry::Send(|| AppCommand::NewScene),
+        ),
+        (
+            widgets::menu::Item::new(hud.tr("menu-open")).hint(key(Action::OpenFile)),
+            Entry::Send(|| AppCommand::Open(None)),
+        ),
+        (
+            widgets::menu::Item::new(hud.tr("menu-save")).hint(key(Action::SaveFile)),
+            Entry::Send(|| AppCommand::Save),
+        ),
+        (
+            widgets::menu::Item::new(hud.tr("menu-save-as"))
+                .hint(key(Action::SaveFileAs))
+                .divider(),
+            Entry::Send(|| AppCommand::SaveAs),
+        ),
+        (
+            widgets::menu::Item::new(hud.tr("menu-import-vox")),
+            Entry::Send(|| AppCommand::ImportVox),
+        ),
+        (
+            widgets::menu::Item::new(hud.tr("menu-import-palette")),
+            Entry::Send(|| AppCommand::ImportPalette),
+        ),
+        (
+            widgets::menu::Item::new(hud.tr("menu-export-vox")),
+            Entry::Send(|| AppCommand::ExportVox),
+        ),
+        (
+            widgets::menu::Item::new(hud.tr("menu-export-palette")).divider(),
+            Entry::Send(|| AppCommand::ExportPalette),
+        ),
+    ];
+    // Luau scripts are desktop only.
+    if crate::DESKTOP {
+        rows.push((
+            widgets::menu::Item::new(hud.tr("menu-run-script")).divider(),
+            Entry::Send(|| AppCommand::RunScript),
+        ));
+    }
+    let start_screen = widgets::menu::Item::new(hud.tr("menu-start-screen"));
+    rows.push((
+        widgets::menu::Item::new(hud.tr("menu-settings")).hint(key(Action::OpenSettings)),
+        Entry::Settings,
+    ));
+    // A page is closed with its tab.
+    if crate::DESKTOP {
+        rows.push((start_screen.divider(), Entry::StartScreen));
+        rows.push((
+            widgets::menu::Item::new(hud.tr("menu-quit")).hint("Alt F4"),
+            Entry::Send(|| AppCommand::Quit),
+        ));
+    } else {
+        rows.push((start_screen, Entry::StartScreen));
+    }
+    let items: Vec<widgets::menu::Item> = rows.iter().map(|(item, _)| item.clone()).collect();
     egui::Popup::menu(button)
         .close_behavior(PopupCloseBehavior::CloseOnClick)
         .show(|ui| {
-            ui.set_min_width(220.0);
-            let item = |ui: &mut egui::Ui, label: String, shortcut: &str, enabled: bool| {
-                ui.add_enabled(
-                    enabled,
-                    egui::Button::new(label)
-                        .shortcut_text(shortcut)
-                        .frame(false)
-                        .min_size(vec2(220.0, 28.0)),
-                )
+            ui.set_min_width(240.0);
+            let Some(picked) = widgets::menu::show(ui, egui::Id::unique("main-menu"), &items) else {
+                return;
             };
-            if item(
-                ui,
-                hud.tr("menu-new"),
-                &hud.settings.keymap.label(Action::NewScene),
-                true,
-            )
-            .clicked()
-            {
-                hud.send(AppCommand::NewScene);
-            }
-            if item(
-                ui,
-                hud.tr("menu-open"),
-                &hud.settings.keymap.label(Action::OpenFile),
-                true,
-            )
-            .clicked()
-            {
-                hud.send(AppCommand::Open(None));
-            }
-            if item(
-                ui,
-                hud.tr("menu-save"),
-                &hud.settings.keymap.label(Action::SaveFile),
-                true,
-            )
-            .clicked()
-            {
-                hud.send(AppCommand::Save);
-            }
-            if item(
-                ui,
-                hud.tr("menu-save-as"),
-                &hud.settings.keymap.label(Action::SaveFileAs),
-                true,
-            )
-            .clicked()
-            {
-                hud.send(AppCommand::SaveAs);
-            }
-            ui.separator();
-            if item(ui, hud.tr("menu-import-vox"), "", true).clicked() {
-                hud.send(AppCommand::ImportVox);
-            }
-            if item(ui, hud.tr("menu-import-palette"), "", true).clicked() {
-                hud.send(AppCommand::ImportPalette);
-            }
-            if item(ui, hud.tr("menu-export-vox"), "", true).clicked() {
-                hud.send(AppCommand::ExportVox);
-            }
-            if item(ui, hud.tr("menu-export-palette"), "", true).clicked() {
-                hud.send(AppCommand::ExportPalette);
-            }
-            // Luau scripts are desktop only.
-            if crate::DESKTOP {
-                ui.separator();
-                if item(ui, hud.tr("menu-run-script"), "", true).clicked() {
-                    hud.send(AppCommand::RunScript);
+            match rows[picked].1 {
+                Entry::Send(command) => hud.send(command()),
+                Entry::Settings => hud.ui.settings_section = Some(Section::General),
+                Entry::StartScreen => {
+                    hud.ui.splash_open = true;
+                    hud.ui.splash_opened_at = None;
                 }
             }
-            ui.separator();
-            if item(
-                ui,
-                hud.tr("menu-settings"),
-                &hud.settings.keymap.label(Action::OpenSettings),
-                true,
-            )
-            .clicked()
-            {
-                hud.ui.settings_section = Some(Section::General);
-            }
-            if item(ui, hud.tr("menu-start-screen"), "", true).clicked() {
-                hud.ui.splash_open = true;
-                hud.ui.splash_opened_at = None;
-            }
-            // A page is closed with its tab.
-            if crate::DESKTOP {
-                ui.separator();
-                if item(ui, hud.tr("menu-quit"), "Alt F4", true).clicked() {
-                    hud.send(AppCommand::Quit);
-                }
-            }
+            ui.close();
         });
 }

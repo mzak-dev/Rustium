@@ -45,6 +45,7 @@
 //! ```
 #![warn(clippy::panic, clippy::expect_used)]
 
+mod bvh;
 mod chunk;
 mod command;
 mod edit;
@@ -68,9 +69,10 @@ mod tools;
 mod transform;
 mod vox;
 
+pub use bvh::{Aabb, Bvh};
 pub use chunk::{CHUNK_SIZE, Chunk, ChunkCoord};
 pub use command::{COORD_LIMIT, Command, MAX_BATCH, VoxelTool, apply};
-pub use edit::{Edit, EditKind, History};
+pub use edit::{Borders, Edit, EditKind, History};
 pub use error::Error;
 pub use face::Face;
 pub use file_error::FileError;
@@ -84,7 +86,7 @@ pub use mesh::{ChunkMesh, MeshVertex, Transparency, mesh_chunk};
 pub use node::{Node, NodeKind};
 pub use pal::{MAX_COLORS as PAL_MAX_COLORS, parse_pal, write_pal};
 pub use palette::{Color, ColorId, Palette};
-pub use pick::{SceneHit, pick_scene};
+pub use pick::{PickIndex, SceneHit, pick_scene};
 pub use raycast::{HitTarget, Ray, RayHit, pick, pick_background};
 pub use ruv::{MAGIC as RUV_MAGIC, VERSION as RUV_VERSION, decode_ruv, encode_ruv};
 pub use scene::{Placement, Scene};

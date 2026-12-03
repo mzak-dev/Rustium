@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
+use glam::Vec3;
 use rustium_core::{ChunkCoord, ChunkMesh, MaterialGraph, MeshVertex, Palette, Placement, Scene, ShapeId};
 use wgpu::util::DeviceExt;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::error::Error;
+use crate::frustum::Frustum;
 use crate::glass_pass::{GlassPass, GlassRect};
 use crate::gpu_context::GpuContext;
 use crate::material_compiler::{compile_materials, default_compiled};
@@ -215,6 +217,8 @@ pub struct ViewportRenderer {
     tracer: PathTracer,
     /// The traversal the user asked for; applies to the viewport tracer and to offline renderers.
     ray_tracing: RayTracing,
+    /// The environment image lighting the path tracer, kept to hand it to a rebuilt tracer and to render jobs.
+    environment: Option<crate::environment::Environment>,
     dither_buffer: wgpu::Buffer,
     taa: TaaState,
     /// Whether a Color of the Palette uses a Material that lets light through (glass, haze).
@@ -273,7 +277,8 @@ impl ViewportRenderer {
         let instance_buffer = create_instance_buffer(device, 64);
         let cube_buffer = create_cube_buffer(device, 64);
         let glass = GlassPass::new(device, gpu.surface_srgb_format());
-        let tracer = PathTracer::new(device, &materials, SCENE_FORMAT, RayTracing::Auto);
+        let mut tracer = PathTracer::new(device, &materials, SCENE_FORMAT, RayTracing::Auto);
+        tracer.set_temporal_history(true);
         let compiler = MaterialCompiler::new(materials.clone(), initial.generated);
         Self {
             sample_count,
@@ -291,6 +296,7 @@ impl ViewportRenderer {
             glass,
             tracer,
             ray_tracing: RayTracing::Auto,
+            environment: None,
             dither_buffer,
             taa: TaaState {
                 pass: TaaPass::new(device, SCENE_FORMAT, sample_count > 1),
@@ -397,11 +403,21 @@ impl ViewportRenderer {
             return false;
         }
         self.tracer = PathTracer::new(gpu.device(), &self.materials, SCENE_FORMAT, ray_tracing);
+        self.tracer.set_temporal_history(true);
         self.tracer
             .set_material_source(gpu.device(), &self.compiler.live_source());
+        self.tracer
+            .set_environment(gpu.device(), gpu.queue(), self.environment.clone());
         let context = self.build_context(gpu);
         self.compiler.restart_pending(&context);
         true
+    }
+
+    /// Lights the path-traced view (and later render jobs) with `environment`, or with the sky preset for `None`.
+    pub fn set_environment(&mut self, gpu: &GpuContext, environment: Option<crate::environment::Environment>) {
+        self.tracer
+            .set_environment(gpu.device(), gpu.queue(), environment.clone());
+        self.environment = environment;
     }
 
     /// Uploads every visible Model's Shape for the path tracer and restarts it. Cheap for unchanged chunks.
@@ -418,6 +434,7 @@ impl ViewportRenderer {
         let materials = self.materials.snapshot(gpu.device(), gpu.queue());
         let mut tracer = PathTracer::new(gpu.device(), &materials, SCENE_FORMAT, self.ray_tracing);
         tracer.set_material_source(gpu.device(), &self.compiler.live_source());
+        tracer.set_environment(gpu.device(), gpu.queue(), self.environment.clone());
         OfflineRenderer::new(gpu.device().clone(), gpu.queue().clone(), tracer)
     }
 
@@ -632,6 +649,7 @@ impl ViewportRenderer {
             });
             pass.set_bind_group(0, &self.scene_group, &[]);
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+            let frustum = Frustum::new(glam::Mat4::from_cols_array_2d(&frame.camera.view_proj));
             for (index, model) in frame.models.iter().enumerate() {
                 let (Some(chunks), Ok(index)) = (self.chunks.get(&model.placement.shape), u32::try_from(index)) else {
                     continue;
@@ -643,7 +661,10 @@ impl ViewportRenderer {
                     &self.pipelines.raster
                 };
                 pass.set_pipeline(pipeline);
-                for chunk in chunks.values() {
+                for (coord, chunk) in chunks {
+                    if !chunk_visible(&frustum, model.placement.transform, *coord) {
+                        continue;
+                    }
                     pass.set_vertex_buffer(0, chunk.vertices.slice(..));
                     pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..chunk.index_count, 0, index..index + 1);
@@ -703,6 +724,26 @@ fn create_cube_buffer(device: &wgpu::Device, cubes: usize) -> wgpu::Buffer {
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
+}
+
+/// Whether the chunk at `coord` of a Shape placed with `transform` may be inside `frustum`.
+fn chunk_visible(frustum: &Frustum, transform: rustium_core::Transform, coord: ChunkCoord) -> bool {
+    let origin = coord.origin().as_vec3();
+    let size = Vec3::splat(rustium_core::CHUNK_SIZE as f32);
+    let mut low = Vec3::splat(f32::MAX);
+    let mut high = Vec3::splat(f32::MIN);
+    for corner in 0..8u8 {
+        let offset = Vec3::new(
+            f32::from(corner & 1),
+            f32::from(corner >> 1 & 1),
+            f32::from(corner >> 2 & 1),
+        );
+        let point = transform.point(origin + offset * size);
+        low = low.min(point);
+        high = high.max(point);
+    }
+    // The mesh reaches a hair past its chunk (ambient occlusion fringes, the glass dither), so the box is widened.
+    frustum.may_contain(low - Vec3::ONE, high + Vec3::ONE)
 }
 
 fn create_instance_buffer(device: &wgpu::Device, instances: usize) -> wgpu::Buffer {

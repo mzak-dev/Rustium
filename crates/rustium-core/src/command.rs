@@ -652,6 +652,7 @@ mod tests {
             brush: Brush {
                 kind: BrushKind::Voxel,
                 size,
+                extent: None,
             },
             hit: ground_hit(at),
             end: None,

@@ -124,6 +124,7 @@ struct Setup {
     /// A pass to switch to once the samples are done, without restarting.
     switch_to: Option<RenderPass>,
     region: Option<[u32; 4]>,
+    projection: rustium_render::Projection,
 }
 
 impl Default for Setup {
@@ -139,6 +140,7 @@ impl Default for Setup {
             pass: RenderPass::Beauty,
             switch_to: None,
             region: None,
+            projection: rustium_render::Projection::View,
         }
     }
 }
@@ -207,6 +209,12 @@ fn render_with(
         running: true,
         frame_rect: [0.0, 0.0, SIZE as f32, SIZE as f32],
         exposure: EXPOSURE,
+        tonemapper: rustium_render::Tonemapper::default(),
+        white_balance_kelvin: rustium_render::NEUTRAL_KELVIN,
+        bloom: 0.0,
+        env_intensity: 1.0,
+        env_rotation_degrees: 0.0,
+        projection: setup.projection,
         style: setup.style,
         denoise: setup.denoise,
         lens: setup.lens,
@@ -784,6 +792,7 @@ fn depth_of_field_blurs_what_is_off_the_focal_plane() {
         eye: eye.to_array(),
         radius: 3.0,
         focus_distance: 30.0,
+        blades: 0,
     };
     let sharp = render(&gpu, &scene, &camera, &sharp_setup);
     let blurred = render(
@@ -830,6 +839,7 @@ fn denoising_works_through_depth_of_field_without_fringes() {
         eye: eye.to_array(),
         radius: 1.5,
         focus_distance: 12.0,
+        blades: 0,
     };
     let setup = Setup {
         ground: Ground::Studio,
@@ -967,6 +977,12 @@ fn offline_rendering_reaches_the_target_and_can_be_cancelled() {
         running: true,
         frame_rect: [0.0, 0.0, SIZE as f32, SIZE as f32],
         exposure: EXPOSURE,
+        tonemapper: rustium_render::Tonemapper::default(),
+        white_balance_kelvin: rustium_render::NEUTRAL_KELVIN,
+        bloom: 0.0,
+        env_intensity: 1.0,
+        env_rotation_degrees: 0.0,
+        projection: rustium_render::Projection::default(),
         style: RenderStyle::Traced,
         denoise: true,
         lens: None,
@@ -1344,6 +1360,12 @@ fn benchmark_software_against_hardware() {
         running: true,
         frame_rect: [0.0; 4],
         exposure: EXPOSURE,
+        tonemapper: rustium_render::Tonemapper::default(),
+        white_balance_kelvin: rustium_render::NEUTRAL_KELVIN,
+        bloom: 0.0,
+        env_intensity: 1.0,
+        env_rotation_degrees: 0.0,
+        projection: rustium_render::Projection::default(),
         style: RenderStyle::Traced,
         denoise: false,
         lens: None,
@@ -1405,6 +1427,21 @@ fn make_haze(scene: &mut Scene, color: u8, density: f32, scattering: [f32; 3]) -
         apply(scene, &set).unwrap();
     }
     index
+}
+
+/// Like [`make_haze`] with the Henyey-Greenstein asymmetry `anisotropy`.
+fn make_haze_anisotropic(scene: &mut Scene, color: u8, density: f32, anisotropy: f32) {
+    let index = make_haze(scene, color, density, [1.0, 1.0, 1.0]);
+    let node = scene.material_graphs()[index as usize].volume_output().unwrap().id;
+    let set = Command::EditMaterial {
+        index,
+        edit: GraphEdit::SetInput {
+            node,
+            input: 2,
+            value: InputValue::Float(anisotropy),
+        },
+    };
+    apply(scene, &set).unwrap();
 }
 
 fn bright_setup() -> Setup {
@@ -1790,6 +1827,12 @@ fn showpiece_frame(camera: &Camera, size: (u32, u32)) -> TraceFrame {
         running: true,
         frame_rect: [0.0, 0.0, size.0 as f32, size.1 as f32],
         exposure: EXPOSURE,
+        tonemapper: rustium_render::Tonemapper::default(),
+        white_balance_kelvin: rustium_render::NEUTRAL_KELVIN,
+        bloom: 0.0,
+        env_intensity: 1.0,
+        env_rotation_degrees: 0.0,
+        projection: rustium_render::Projection::default(),
         style: RenderStyle::Traced,
         denoise: false,
         lens: None,
@@ -1992,6 +2035,12 @@ fn preview_frame(camera: &Camera, samples: u32) -> TraceFrame {
         running: true,
         frame_rect: [0.0, 0.0, PREVIEW_SIZE as f32, PREVIEW_SIZE as f32],
         exposure: EXPOSURE,
+        tonemapper: rustium_render::Tonemapper::default(),
+        white_balance_kelvin: rustium_render::NEUTRAL_KELVIN,
+        bloom: 0.0,
+        env_intensity: 1.0,
+        env_rotation_degrees: 0.0,
+        projection: rustium_render::Projection::default(),
         style: RenderStyle::Traced,
         denoise: true,
         lens: None,
@@ -2156,4 +2205,1163 @@ fn snapshotting_the_material_buffers_raises_no_validation_error() {
     let _copy = buffers.snapshot(&gpu.device, &gpu.queue);
     let error = pollster::block_on(scope.pop());
     assert!(error.is_none(), "{error:?}");
+}
+
+/// Root-mean-square difference of two renders of the same size, over the clamped linear RGB.
+fn rmse(a: &TraceImage, b: &TraceImage) -> f64 {
+    assert_eq!(
+        (a.width, a.height),
+        (b.width, b.height),
+        "images must have the same size"
+    );
+    let sum: f64 = a
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.rgba.as_chunks::<4>().0.iter())
+        .flat_map(|(x, y)| (0..3).map(move |c| f64::from(x[c].clamp(0.0, 8.0) - y[c].clamp(0.0, 8.0))))
+        .map(|d| d * d)
+        .sum();
+    (sum / (f64::from(a.width) * f64::from(a.height) * 3.0)).sqrt()
+}
+
+#[test]
+fn rmse_is_zero_for_equal_images_and_grows_with_the_difference() {
+    let image = |value: f32| TraceImage {
+        width: 2,
+        height: 2,
+        samples: 1,
+        rgba: vec![value; 16],
+        display_ready: false,
+        tonemapper: rustium_render::Tonemapper::default(),
+        white_balance_kelvin: rustium_render::NEUTRAL_KELVIN,
+        bloom: 0.0,
+    };
+    assert_eq!(rmse(&image(0.5), &image(0.5)), 0.0);
+    assert!((rmse(&image(0.5), &image(0.75)) - 0.25).abs() < 1e-6);
+    assert!(rmse(&image(0.0), &image(1.0)) > rmse(&image(0.0), &image(0.5)));
+}
+
+/// The harness the renderer work is measured with: the error against a long reference run shrinks as samples grow.
+/// Prints the numbers (`cargo test -p rustium-render --test pathtracer convergence -- --nocapture`).
+#[test]
+fn convergence_error_shrinks_with_samples() {
+    let gpu = gpu_or_skip!();
+    let mut scene = Scene::new();
+    fill(&mut scene, IVec3::new(-12, 0, -12), IVec3::new(12, 0, 12), id(3));
+    fill(&mut scene, IVec3::new(-2, 1, -2), IVec3::new(1, 4, 1), id(37));
+    let camera = Camera::looking_at(Vec3::new(14.0, 14.0, 20.0), Vec3::new(0.0, 2.0, 0.0));
+    let setup = |samples| Setup {
+        sky: Sky::Clear,
+        ground: Ground::Studio,
+        sun_height: 40.0,
+        samples,
+        ..Setup::default()
+    };
+    let reference = render(&gpu, &scene, &camera, &setup(1024));
+    let mut previous = f64::INFINITY;
+    for samples in [4, 16, 64] {
+        let error = rmse(&render(&gpu, &scene, &camera, &setup(samples)), &reference);
+        eprintln!("{samples:>4} spp: rmse {error:.5}");
+        assert!(
+            error < previous,
+            "{samples} spp is not closer to the reference ({error} >= {previous})"
+        );
+        previous = error;
+    }
+}
+
+/// A dark box 90° to the right of a camera that looks down -Z, in an otherwise empty (sky-lit) scene.
+fn panorama_scene() -> (Scene, Camera, Vec3) {
+    let mut scene = Scene::new();
+    fill(&mut scene, IVec3::new(5, 5, -3), IVec3::new(8, 10, 4), id(37));
+    let eye = Vec3::new(0.5, 7.5, 0.5);
+    (scene, Camera::looking_at(eye, eye + Vec3::NEG_Z), eye)
+}
+
+fn column_luminance(image: &TraceImage, fraction: f32) -> f32 {
+    let x = ((image.width as f32 * fraction) as u32).min(image.width - 1);
+    area_luminance(image, (x, image.height / 2))
+}
+
+#[test]
+fn panorama_lenses_show_the_world_all_the_way_round() {
+    let gpu = gpu_or_skip!();
+    let (scene, camera, _) = panorama_scene();
+    for projection in [
+        rustium_render::Projection::Equirectangular,
+        rustium_render::Projection::Cylindrical,
+    ] {
+        let image = render(
+            &gpu,
+            &scene,
+            &camera,
+            &Setup {
+                projection,
+                samples: 8,
+                ..Setup::default()
+            },
+        );
+        dump(&format!("panorama-{projection:?}"), &image);
+        // The centre looks forward (down -Z: empty sky). A quarter of the way across, to the right, is the box.
+        let forward = column_luminance(&image, 0.5);
+        let right = column_luminance(&image, 0.75);
+        let left = column_luminance(&image, 0.25);
+        let behind = column_luminance(&image, 0.02);
+        assert!(
+            (right - forward).abs() > 0.05 * forward.max(0.01),
+            "{projection:?}: the box at 90 degrees right changes the picture ({right} against {forward})"
+        );
+        assert!(
+            (left - forward).abs() < 0.2 * forward.max(0.01),
+            "{projection:?}: the left side is open sky like the front ({left} against {forward})"
+        );
+        assert!(
+            (behind - forward).abs() < 0.3 * forward.max(0.01),
+            "{projection:?}: straight behind is open sky too ({behind} against {forward})"
+        );
+    }
+}
+
+#[test]
+fn polygonal_apertures_blur_like_round_ones_but_not_identically() {
+    let gpu = gpu_or_skip!();
+    let mut scene = Scene::new();
+    fill(&mut scene, IVec3::new(-8, 0, 0), IVec3::new(-3, 19, 0), id(37));
+    fill(&mut scene, IVec3::new(3, 0, -30), IVec3::new(8, 19, -30), id(37));
+    let eye = Vec3::new(0.0, 8.0, 30.0);
+    let camera = Camera::looking_at(eye, Vec3::new(0.0, 8.0, 0.0));
+    let shot = |blades| {
+        render(
+            &gpu,
+            &scene,
+            &camera,
+            &Setup {
+                samples: 64,
+                lens: Some(ThinLens {
+                    eye: eye.to_array(),
+                    radius: 3.0,
+                    focus_distance: 30.0,
+                    blades,
+                }),
+                ..Setup::default()
+            },
+        )
+    };
+    let round = shot(0);
+    let triangle = shot(3);
+    let mean = |image: &TraceImage| {
+        let total: f32 = (0..SIZE)
+            .flat_map(|y| (0..SIZE).map(move |x| (x, y)))
+            .map(|p| luminance(image, p))
+            .sum();
+        total / (SIZE * SIZE) as f32
+    };
+    let (a, b) = (mean(&round), mean(&triangle));
+    assert!(
+        (a - b).abs() < 0.1 * a,
+        "the same light reaches the film: {a} against {b}"
+    );
+    let difference: f32 = (0..SIZE)
+        .flat_map(|y| (0..SIZE).map(move |x| (x, y)))
+        .map(|p| (luminance(&round, p) - luminance(&triangle, p)).abs())
+        .sum();
+    assert!(
+        difference > 0.5,
+        "a triangular opening blurs differently from a round one ({difference})"
+    );
+}
+
+/// Pixel integration alone: a box edge against the sky has no path noise, so the error against a long run comes from
+/// how well the samples cover each pixel. Prints the numbers (`... edge_antialiasing -- --nocapture`).
+#[test]
+fn edge_antialiasing_error_shrinks_with_samples() {
+    let gpu = gpu_or_skip!();
+    let mut scene = Scene::new();
+    fill(&mut scene, IVec3::new(-3, 4, -3), IVec3::new(3, 10, 3), id(37));
+    let camera = Camera::looking_at(Vec3::new(9.0, 11.0, 15.0), Vec3::new(0.0, 6.0, 0.0));
+    let setup = |samples| Setup {
+        samples,
+        ..Setup::default()
+    };
+    let reference = render(&gpu, &scene, &camera, &setup(1024));
+    let mut previous = f64::INFINITY;
+    for samples in [4, 16, 64] {
+        let error = rmse(&render(&gpu, &scene, &camera, &setup(samples)), &reference);
+        eprintln!("{samples:>4} spp: edge rmse {error:.6}");
+        assert!(error < previous, "{samples} spp is not closer ({error} >= {previous})");
+        // PCG measured 0.0092 here at 16 spp; Owen-Sobol 0.0070.
+        if samples == 16 {
+            assert!(
+                error < 0.0082,
+                "the stratified sampler keeps its edge over random jitter ({error})"
+            );
+        }
+        previous = error;
+    }
+}
+
+/// A white metal slab under the open sky (sun below the horizon), seen at 45 degrees, for each roughness. A white
+/// metal absorbs nothing, so rough metal must show about as much light as a mirror: single-scattering GGX alone lost
+/// up to 59% at full roughness (and the first blurred-mirror version gained 32%); with the multiple-scattering
+/// compensation the energy stays within the little the sky's own gradient explains (a wide lobe sees more horizon).
+/// Prints the numbers (`... rough_metal -- --nocapture`).
+#[test]
+fn rough_metal_keeps_the_energy_of_a_mirror() {
+    let gpu = gpu_or_skip!();
+    let slab = |roughness: f32| {
+        let mut scene = Scene::new();
+        fill(&mut scene, IVec3::new(-10, 0, -10), IVec3::new(10, 0, 10), id(30));
+        apply(
+            &mut scene,
+            &Command::SetColor {
+                id: id(30),
+                color: [255, 255, 255],
+            },
+        )
+        .unwrap();
+        shade(
+            &mut scene,
+            30,
+            SurfaceConstants {
+                metallic: 1.0,
+                roughness,
+                ..SurfaceConstants::MATTE
+            },
+        );
+        let camera = Camera::looking_at(Vec3::new(0.0, 10.0, 10.0), Vec3::new(0.0, 0.0, 0.0));
+        let image = render(
+            &gpu,
+            &scene,
+            &camera,
+            &Setup {
+                sky: Sky::Clear,
+                sun_height: -40.0,
+                samples: 128,
+                ..Setup::default()
+            },
+        );
+        assert!(image.rgba.iter().all(|value| value.is_finite()));
+        area_luminance(&image, camera.pixel(Vec3::new(0.0, 1.0, 0.0)))
+    };
+    let mirror = slab(0.0);
+    for roughness in [0.1, 0.3, 0.5, 0.8, 1.0] {
+        let rough = slab(roughness);
+        eprintln!(
+            "roughness {roughness}: {rough:.4} (mirror {mirror:.4}, ratio {:.3})",
+            rough / mirror
+        );
+        assert!(
+            rough < 1.2 * mirror,
+            "roughness {roughness} gains light: {rough} against {mirror}"
+        );
+        assert!(
+            rough > 0.9 * mirror,
+            "roughness {roughness} loses light: {rough} against {mirror}"
+        );
+    }
+}
+
+/// Glossy metal lit by a small sun is the case MIS exists for: the sun glint is found by next-event estimation and by
+/// the reflection ray, each weighted where it is the better strategy. Measured as the pixel-to-pixel noise of a patch
+/// of slab (relative standard deviation) at 32 spp. Prints the numbers (`... glossy_metal -- --nocapture`).
+#[test]
+fn glossy_metal_in_the_sun_is_not_noisy() {
+    let gpu = gpu_or_skip!();
+    let mut scene = Scene::new();
+    fill(&mut scene, IVec3::new(-10, 0, -10), IVec3::new(10, 0, 10), id(30));
+    shade(
+        &mut scene,
+        30,
+        SurfaceConstants {
+            metallic: 1.0,
+            roughness: 0.4,
+            ..SurfaceConstants::MATTE
+        },
+    );
+    let camera = Camera::looking_at(Vec3::new(0.0, 10.0, 10.0), Vec3::new(0.0, 0.0, 0.0));
+    let image = render(
+        &gpu,
+        &scene,
+        &camera,
+        &Setup {
+            sky: Sky::Clear,
+            sun_height: 40.0,
+            samples: 32,
+            ..Setup::default()
+        },
+    );
+    let (cx, cy) = camera.pixel(Vec3::new(0.0, 1.0, 0.0));
+    let mut values = Vec::new();
+    for y in cy.saturating_sub(12)..cy + 12 {
+        for x in cx.saturating_sub(12)..cx + 12 {
+            values.push(luminance(&image, (x, y)));
+        }
+    }
+    let mean = values.iter().sum::<f32>() / values.len() as f32;
+    let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / values.len() as f32;
+    let noise = variance.sqrt() / mean.max(1e-4);
+    eprintln!("glossy metal patch: mean {mean:.4}, relative noise {noise:.4}");
+    assert!(image.rgba.iter().all(|value| value.is_finite()));
+    // Reflection rays alone measured 1.45 here, with the sun glint mostly clamped away (mean 0.058); with
+    // next-event estimation and MIS the noise is 0.19 and the glint's energy is kept (mean 0.130).
+    assert!(
+        noise < 0.5,
+        "the sun glint is estimated smoothly (relative noise {noise})"
+    );
+    assert!(mean > 0.09, "the glint's energy is not clamped away (mean {mean})");
+}
+
+/// A small emissive cube lighting a diffuse floor is hard for a path that has to hit it by chance. Measured as the
+/// noise of a floor patch beside the light at 16 spp, and its mean against a long run of the same renderer.
+/// Prints the numbers (`... small_light -- --nocapture`).
+#[test]
+fn a_small_light_lights_the_floor_smoothly() {
+    let gpu = gpu_or_skip!();
+    let mut scene = Scene::new();
+    fill(&mut scene, IVec3::new(-10, 0, -10), IVec3::new(10, 0, 10), id(3));
+    fill(&mut scene, IVec3::new(0, 4, 0), IVec3::new(0, 4, 0), id(60));
+    shade(
+        &mut scene,
+        60,
+        SurfaceConstants {
+            emission_color: [255, 220, 160],
+            emission_strength: 40.0,
+            ..SurfaceConstants::MATTE
+        },
+    );
+    let camera = Camera::looking_at(Vec3::new(0.0, 12.0, 14.0), Vec3::new(0.0, 0.0, 0.0));
+    let setup = |samples| Setup {
+        sky: Sky::Night,
+        ground: Ground::None,
+        sun_height: -30.0,
+        samples,
+        ..Setup::default()
+    };
+    let patch = |image: &TraceImage| {
+        let (cx, cy) = camera.pixel(Vec3::new(2.5, 1.0, 1.5));
+        let mut values = Vec::new();
+        for y in cy.saturating_sub(10)..cy + 10 {
+            for x in cx.saturating_sub(10)..cx + 10 {
+                values.push(luminance(image, (x, y)));
+            }
+        }
+        let mean = values.iter().sum::<f32>() / values.len() as f32;
+        let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / values.len() as f32;
+        (mean, variance.sqrt() / mean.max(1e-4))
+    };
+    let (mean, noise) = patch(&render(&gpu, &scene, &camera, &setup(16)));
+    let (reference, _) = patch(&render(&gpu, &scene, &camera, &setup(1024)));
+    eprintln!("small light: mean {mean:.4} (long run {reference:.4}), relative noise {noise:.4}");
+    assert!(mean.is_finite() && noise.is_finite());
+    // Without light sampling this measured noise 1.75 and a long-run mean of 0.2523; sampling the light must not
+    // change the answer (the means agree) but makes the 16 spp picture far smoother (0.47).
+    assert!(
+        (reference - 0.2523).abs() < 0.08 * 0.2523,
+        "the converged brightness is unchanged ({reference})"
+    );
+    assert!(
+        (mean - reference).abs() < 0.08 * reference,
+        "16 spp is already near the long run ({mean} against {reference})"
+    );
+    assert!(noise < 0.9, "the light is sampled directly (relative noise {noise})");
+}
+
+/// A small, very bright light in a dark scene is the case bloom is for: the halo must brighten the pixels around
+/// it, fall off with distance, leave the far corners alone, and cost nothing when switched off.
+#[test]
+fn bloom_spreads_a_bright_light_into_its_surroundings() {
+    let gpu = gpu_or_skip!();
+    let mut scene = Scene::new();
+    fill(&mut scene, IVec3::new(0, 4, 0), IVec3::new(0, 4, 0), id(60));
+    shade(
+        &mut scene,
+        60,
+        SurfaceConstants {
+            emission_color: [255, 240, 200],
+            emission_strength: 400.0,
+            ..SurfaceConstants::MATTE
+        },
+    );
+    let camera = Camera::looking_at(Vec3::new(0.5, 4.5, 24.0), Vec3::new(0.5, 4.5, 0.5));
+    let buffers = MaterialBuffers::new(&gpu.device);
+    buffers.write_colors(&gpu.queue, scene.palette(), scene.material_graphs());
+    let shown = |bloom: f32| {
+        let mut tracer = PathTracer::new(
+            &gpu.device,
+            &buffers,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            RayTracing::Software,
+        );
+        tracer.set_time_budget(false);
+        tracer
+            .set_materials(&gpu.device, &gpu.queue, scene.material_graphs())
+            .unwrap();
+        tracer.upload_scene(&gpu.device, &gpu.queue, &scene);
+        let target = preview_target(&gpu);
+        let frame = TraceFrame {
+            sky: Sky::Night,
+            sun_height_degrees: -30.0,
+            bloom,
+            denoise: false,
+            ..preview_frame(&camera, 1)
+        };
+        encode_frame(&gpu, &mut tracer, &target, &frame);
+        assert_eq!(tracer.progress().samples, 1);
+        picture_of(&gpu, &target)
+    };
+    let sharp = shown(0.0);
+    let glowing = shown(0.3);
+    let at = |picture: &[f32], dx: i32, dy: i32| {
+        let size = i32::try_from(PREVIEW_SIZE).unwrap();
+        picture[((size / 2 + dy) * size + size / 2 + dx) as usize]
+    };
+    let ring = |picture: &[f32], radius: i32| {
+        (at(picture, radius, 0) + at(picture, -radius, 0) + at(picture, 0, radius) + at(picture, 0, -radius)) / 4.0
+    };
+    for radius in [24, 40] {
+        eprintln!(
+            "bloom radius {radius}: {:.4} -> {:.4}",
+            ring(&sharp, radius),
+            ring(&glowing, radius)
+        );
+    }
+    assert!(
+        ring(&glowing, 24) > ring(&sharp, 24) + 0.03,
+        "the halo brightens the pixels near the light ({} against {})",
+        ring(&glowing, 24),
+        ring(&sharp, 24)
+    );
+    assert!(
+        ring(&glowing, 24) - ring(&sharp, 24) > ring(&glowing, 40) - ring(&sharp, 40),
+        "the halo fades with distance"
+    );
+    assert!(
+        (at(&glowing, 120, 120) - at(&sharp, 120, 120)).abs() < 0.02,
+        "far corners stay as they were"
+    );
+    assert_eq!(
+        sharp,
+        shown(0.0),
+        "with the bloom off the picture is exactly what it was"
+    );
+}
+
+/// Renders the preview-sized picture of `scene` lit by `environment` with `samples` samples and returns the radiance.
+fn render_environment(
+    gpu: &Gpu,
+    scene: &Scene,
+    camera: &Camera,
+    environment: &rustium_render::Environment,
+    intensity: f32,
+    rotation_degrees: f32,
+    samples: u32,
+) -> TraceImage {
+    let buffers = MaterialBuffers::new(&gpu.device);
+    buffers.write_colors(&gpu.queue, scene.palette(), scene.material_graphs());
+    let mut tracer = PathTracer::new(
+        &gpu.device,
+        &buffers,
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        RayTracing::Software,
+    );
+    tracer.set_time_budget(false);
+    tracer
+        .set_materials(&gpu.device, &gpu.queue, scene.material_graphs())
+        .unwrap();
+    tracer.upload_scene(&gpu.device, &gpu.queue, scene);
+    tracer.set_environment(&gpu.device, &gpu.queue, Some(environment.clone()));
+    assert!(tracer.has_environment());
+    let target = preview_target(gpu);
+    let frame = TraceFrame {
+        env_intensity: intensity,
+        env_rotation_degrees: rotation_degrees,
+        denoise: false,
+        ..preview_frame(camera, samples)
+    };
+    for _ in 0..samples {
+        encode_frame(gpu, &mut tracer, &target, &frame);
+    }
+    assert_eq!(tracer.progress().samples, samples);
+    tracer.read_image(&gpu.device, &gpu.queue).unwrap()
+}
+
+fn pixel_of(camera: &Camera, point: Vec3) -> (u32, u32) {
+    let clip = camera.view_proj.project_point3(point);
+    let size = PREVIEW_SIZE as f32;
+    (
+        ((clip.x * 0.5 + 0.5) * size).clamp(0.0, size - 1.0) as u32,
+        ((0.5 - clip.y * 0.5) * size).clamp(0.0, size - 1.0) as u32,
+    )
+}
+
+/// A uniform environment shows as exactly itself behind the scene, scaled by the intensity, and a diffuse floor under
+/// it returns its albedo times that radiance.
+#[test]
+fn a_uniform_environment_is_the_background_and_lights_the_floor_by_its_albedo() {
+    let gpu = gpu_or_skip!();
+    let mut scene = Scene::new();
+    fill(&mut scene, IVec3::new(-10, 0, -10), IVec3::new(10, 0, 10), id(3));
+    let camera = Camera::looking_at(Vec3::new(0.0, 14.0, 22.0), Vec3::new(0.0, 0.0, 0.0));
+    let radiance = 0.8;
+    let environment = rustium_render::Environment::from_rgb(16, 8, &[radiance; 16 * 8 * 3]).unwrap();
+    let image = render_environment(&gpu, &scene, &camera, &environment, 1.5, 0.0, 64);
+    let sky = luminance(&image, (128, 4));
+    let floor = luminance(&image, pixel_of(&camera, Vec3::new(0.0, 1.0, 0.0)));
+    eprintln!(
+        "environment: sky {sky:.4} (wanted {:.4}), floor {floor:.4}",
+        radiance * 1.5
+    );
+    assert!(
+        (sky - radiance * 1.5).abs() < 0.01,
+        "the background is the image times the intensity ({sky})"
+    );
+    // The floor sees the whole upper hemisphere of the same radiance, so it returns albedo * radiance.
+    let albedo = floor / (radiance * 1.5);
+    assert!(
+        (0.05..0.95).contains(&albedo),
+        "an albedo between black and white ({albedo})"
+    );
+}
+
+/// A small bright patch (a sun in the image) is the case sampling the image by luminance is for: the converged answer
+/// must not depend on the strategy (16 spp agrees with a long run) and 16 spp is smooth, not speckled.
+#[test]
+fn a_bright_patch_in_the_environment_lights_the_floor_smoothly() {
+    let gpu = gpu_or_skip!();
+    let mut scene = Scene::new();
+    fill(&mut scene, IVec3::new(-10, 0, -10), IVec3::new(10, 0, 10), id(3));
+    fill(&mut scene, IVec3::new(-1, 1, -1), IVec3::new(1, 3, 1), id(2));
+    let camera = Camera::looking_at(Vec3::new(0.0, 14.0, 22.0), Vec3::new(0.0, 0.0, 0.0));
+    let (width, height) = (64_usize, 32_usize);
+    let mut rgb = vec![0.05_f32; width * height * 3];
+    // Eight by four texels near the upper right, 400 times the background.
+    for y in 4..8 {
+        for x in 40..48 {
+            rgb[(y * width + x) * 3..(y * width + x) * 3 + 3].fill(20.0);
+        }
+    }
+    let environment = rustium_render::Environment::from_rgb(width as u32, height as u32, &rgb).unwrap();
+    let patch = |image: &TraceImage| {
+        let (cx, cy) = pixel_of(&camera, Vec3::new(5.0, 1.0, 4.0));
+        let mut values = Vec::new();
+        for y in cy.saturating_sub(10)..cy + 10 {
+            for x in cx.saturating_sub(10)..cx + 10 {
+                values.push(luminance(image, (x, y)));
+            }
+        }
+        let mean = values.iter().sum::<f32>() / values.len() as f32;
+        let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / values.len() as f32;
+        (mean, variance.sqrt() / mean.max(1e-4))
+    };
+    let (mean, noise) = patch(&render_environment(&gpu, &scene, &camera, &environment, 1.0, 0.0, 16));
+    let (reference, _) = patch(&render_environment(&gpu, &scene, &camera, &environment, 1.0, 0.0, 1024));
+    eprintln!("environment patch: mean {mean:.4} (long run {reference:.4}), relative noise {noise:.4}");
+    assert!(mean.is_finite() && reference > 0.0);
+    assert!(
+        (mean - reference).abs() < 0.1 * reference,
+        "16 spp is near the long run ({mean} against {reference})"
+    );
+    assert!(
+        noise < 0.9,
+        "the bright patch is sampled directly (relative noise {noise})"
+    );
+}
+
+/// Haze under an environment must be lit by the image, not only by the sun: a slab of haze in a uniform white world
+/// gets brighter than the empty world beside it only through scattering, and the two sampling strategies must agree
+/// (16 spp against a long run).
+#[test]
+fn haze_scatters_the_environment() {
+    let gpu = gpu_or_skip!();
+    let mut scene = Scene::new();
+    fill(&mut scene, IVec3::new(-3, 0, -3), IVec3::new(3, 4, 3), id(61));
+    make_haze(&mut scene, 61, 0.6, [1.0, 1.0, 1.0]);
+    let camera = Camera::looking_at(Vec3::new(0.0, 6.0, 24.0), Vec3::new(0.0, 2.0, 0.0));
+    let (width, height) = (32_usize, 16_usize);
+    let mut rgb = vec![0.3_f32; width * height * 3];
+    for y in 1..4 {
+        for x in 8..12 {
+            rgb[(y * width + x) * 3..(y * width + x) * 3 + 3].fill(30.0);
+        }
+    }
+    let environment = rustium_render::Environment::from_rgb(width as u32, height as u32, &rgb).unwrap();
+    let mean_in_haze = |image: &TraceImage| {
+        let (cx, cy) = pixel_of(&camera, Vec3::new(0.0, 2.0, 0.0));
+        let mut total = 0.0;
+        for y in cy - 6..cy + 6 {
+            for x in cx - 6..cx + 6 {
+                total += luminance(image, (x, y));
+            }
+        }
+        total / 144.0
+    };
+    let short = mean_in_haze(&render_environment(&gpu, &scene, &camera, &environment, 1.0, 0.0, 32));
+    let long = mean_in_haze(&render_environment(&gpu, &scene, &camera, &environment, 1.0, 0.0, 512));
+    eprintln!("haze under an environment: 32 spp {short:.4}, 512 spp {long:.4}");
+    assert!(long.is_finite() && long > 0.2, "the haze is lit ({long})");
+    assert!(
+        (short - long).abs() < 0.1 * long,
+        "sampling strategies agree ({short} against {long})"
+    );
+}
+
+/// Looking into a bright light through haze, forward scattering (g > 0) sends much more of it to the eye than back
+/// scattering (g < 0).
+#[test]
+fn haze_anisotropy_decides_how_much_light_is_scattered_toward_the_eye() {
+    let gpu = gpu_or_skip!();
+    let camera = Camera::looking_at(Vec3::new(0.0, 6.0, 24.0), Vec3::new(0.0, 2.0, 0.0));
+    let (width, height) = (32_usize, 16_usize);
+    let mut rgb = vec![0.1_f32; width * height * 3];
+    // Straight ahead of the camera, which looks along -z: longitude -90 degrees, near the horizon.
+    for y in 6..10 {
+        for x in 6..10 {
+            rgb[(y * width + x) * 3..(y * width + x) * 3 + 3].fill(40.0);
+        }
+    }
+    let environment = rustium_render::Environment::from_rgb(width as u32, height as u32, &rgb).unwrap();
+    let seen = |anisotropy: f32| {
+        let mut scene = Scene::new();
+        fill(&mut scene, IVec3::new(-3, 0, -3), IVec3::new(3, 4, 3), id(61));
+        make_haze_anisotropic(&mut scene, 61, 0.5, anisotropy);
+        let image = render_environment(&gpu, &scene, &camera, &environment, 1.0, 0.0, 64);
+        let (cx, cy) = pixel_of(&camera, Vec3::new(0.0, 2.0, 0.0));
+        let mut total = 0.0;
+        for y in cy - 4..cy + 4 {
+            for x in cx - 4..cx + 4 {
+                total += luminance(&image, (x, y));
+            }
+        }
+        total / 64.0
+    };
+    let forward = seen(0.9);
+    let backward = seen(-0.9);
+    eprintln!("haze anisotropy: forward {forward:.4}, backward {backward:.4}");
+    assert!(forward.is_finite() && backward.is_finite());
+    assert!(
+        forward > backward * 1.3,
+        "forward scattering is brighter looking into the light ({forward} against {backward})"
+    );
+}
+
+/// Error of the denoised low-sample picture against a long run of the same scene, at 2, 4 and 8 samples. Prints the
+/// numbers (`... denoiser_error -- --nocapture`). With the colour term loosened as 2.5 / sqrt(samples) the denoised
+/// picture was *worse* than the raw one from 4 samples on (0.0493 against 0.0396 at 4 spp, 0.0452 against 0.0278 at 8):
+/// it smeared more than it cleaned. With 0.8 / sqrt(samples) it measured 0.0360 / 0.0293 / 0.0250 at 2 / 4 / 8 spp
+/// (raw 0.0573 / 0.0396 / 0.0278). With the first diffuse bounce on Owen-Sobol points the raw picture is better
+/// (0.0549 / 0.0365 / 0.0245) and 0.6 / sqrt(samples) gives 0.0368 / 0.0291 / 0.0222, 0.0057 on a converged picture.
+#[test]
+fn denoiser_error_against_a_long_run() {
+    let gpu = gpu_or_skip!();
+    let (scene, camera) = showpiece();
+    let base = Setup {
+        ground: Ground::Studio,
+        ..Setup::default()
+    };
+    let reference = render(&gpu, &scene, &camera, &Setup { samples: 1024, ..base });
+    let filtered_reference = render(
+        &gpu,
+        &scene,
+        &camera,
+        &Setup {
+            samples: 1024,
+            denoise: true,
+            ..base
+        },
+    );
+    let bias = rmse(&filtered_reference, &reference);
+    eprintln!("denoiser bias (filter alone, 1024 spp): {bias:.4}");
+    let mut errors = Vec::new();
+    for samples in [2, 4, 8] {
+        let raw = rmse(&render(&gpu, &scene, &camera, &Setup { samples, ..base }), &reference);
+        let clean = rmse(
+            &render(
+                &gpu,
+                &scene,
+                &camera,
+                &Setup {
+                    samples,
+                    denoise: true,
+                    ..base
+                },
+            ),
+            &reference,
+        );
+        eprintln!("denoiser error at {samples} spp: raw {raw:.4}, denoised {clean:.4}");
+        errors.push((raw, clean));
+    }
+    assert!(
+        errors.iter().all(|(raw, clean)| clean < raw),
+        "denoising lowers the error ({errors:?})"
+    );
+    assert!(
+        errors[1].1 < 0.036,
+        "4 spp denoised stays well below the old 0.049 ({errors:?})"
+    );
+    assert!(
+        bias < 0.012,
+        "the filter alone barely changes a converged picture ({bias})"
+    );
+}
+
+/// Renders `first_samples` samples of the view `before`, then moves to the view `camera` and renders `samples` there,
+/// all in one tracer, as the viewport does while the camera is dragged.
+fn render_after_move(
+    gpu: &Gpu,
+    scene: &Scene,
+    before: &Camera,
+    camera: &Camera,
+    first_samples: u32,
+    samples: u32,
+    temporal: bool,
+) -> TraceImage {
+    let buffers = MaterialBuffers::new(&gpu.device);
+    buffers.write_colors(&gpu.queue, scene.palette(), scene.material_graphs());
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let mut tracer = PathTracer::new(&gpu.device, &buffers, format, RayTracing::Software);
+    tracer.set_time_budget(false);
+    tracer.set_temporal_history(temporal);
+    tracer
+        .set_materials(&gpu.device, &gpu.queue, scene.material_graphs())
+        .unwrap();
+    tracer.upload_scene(&gpu.device, &gpu.queue, scene);
+    let target = gpu
+        .device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("test target"),
+            size: wgpu::Extent3d {
+                width: SIZE,
+                height: SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default());
+    let frame_for = |camera: &Camera, samples: u32| TraceFrame {
+        inv_view_proj: camera.view_proj.inverse().to_cols_array_2d(),
+        size: (SIZE, SIZE),
+        samples,
+        bounces: 5,
+        sun_turn_degrees: 135.0,
+        sun_height_degrees: 45.0,
+        sky: Sky::Clear,
+        ground: Ground::Studio,
+        transparent: false,
+        region: None,
+        running: true,
+        frame_rect: [0.0, 0.0, SIZE as f32, SIZE as f32],
+        exposure: EXPOSURE,
+        tonemapper: rustium_render::Tonemapper::default(),
+        white_balance_kelvin: rustium_render::NEUTRAL_KELVIN,
+        bloom: 0.0,
+        env_intensity: 1.0,
+        env_rotation_degrees: 0.0,
+        projection: rustium_render::Projection::View,
+        style: RenderStyle::Traced,
+        denoise: false,
+        lens: None,
+        pass: RenderPass::Beauty,
+    };
+    for (camera, samples) in [(before, first_samples), (camera, samples)] {
+        let frame = frame_for(camera, samples);
+        for _ in 0..samples {
+            let mut encoder = gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("test") });
+            tracer.encode(&gpu.device, &gpu.queue, &mut encoder, &target, &frame);
+            gpu.queue.submit(std::iter::once(encoder.finish()));
+        }
+    }
+    tracer.read_image(&gpu.device, &gpu.queue).unwrap()
+}
+
+/// When the camera only moves, the picture of the view before, reprojected onto what each pixel sees now, seeds the new
+/// one: after two samples the error against a long run is lower than from scratch, and the history is off unless asked
+/// for (saved images must not carry anything over).
+#[test]
+fn a_moved_camera_keeps_the_reprojected_picture_as_history() {
+    let gpu = gpu_or_skip!();
+    let (scene, before) = showpiece();
+    let after = Camera::looking_at(Vec3::new(14.4, 14.0, 19.7), Vec3::new(0.0, 2.0, 0.0));
+    let reference = render_after_move(&gpu, &scene, &after, &after, 1, 512, false);
+    let cold = render_after_move(&gpu, &scene, &before, &after, 64, 2, false);
+    let warm = render_after_move(&gpu, &scene, &before, &after, 64, 2, true);
+    let (cold_error, warm_error) = (rmse(&cold, &reference), rmse(&warm, &reference));
+    eprintln!("2 spp after a small move: from scratch {cold_error:.4}, with history {warm_error:.4}");
+    assert!(
+        warm_error < cold_error * 0.9,
+        "history lowers the error after a small move ({cold_error} vs {warm_error})"
+    );
+}
+
+/// The clear coat of a glossy dielectric is a GGX lobe of the surface's roughness, no longer a mirror: a floor at
+/// roughness 0.5 stays finite and keeps about the brightness of the same floor at 0.0 (the lobe spreads the reflection,
+/// it does not remove or invent light), and the picture is not blotchy.
+#[test]
+fn a_rough_clear_coat_spreads_the_reflection_without_changing_the_energy() {
+    let gpu = gpu_or_skip!();
+    let camera = Camera::looking_at(Vec3::new(0.0, 12.0, 14.0), Vec3::new(0.0, 0.0, 0.0));
+    let floor = |roughness: f32| {
+        let mut scene = Scene::new();
+        fill(&mut scene, IVec3::new(-10, 0, -10), IVec3::new(10, 0, 10), id(60));
+        shade(
+            &mut scene,
+            60,
+            SurfaceConstants {
+                roughness,
+                ..SurfaceConstants::MATTE
+            },
+        );
+        let image = render(
+            &gpu,
+            &scene,
+            &camera,
+            &Setup {
+                sky: Sky::Clear,
+                samples: 48,
+                ..Setup::default()
+            },
+        );
+        assert!(image.rgba.iter().all(|value| value.is_finite()), "no NaN or infinity");
+        let mean = image
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| (p[0] + p[1] + p[2]) / 3.0)
+            .sum::<f32>()
+            / (image.rgba.len() / 4) as f32;
+        eprintln!("coat floor roughness {roughness}: mean {mean:.4}");
+        mean
+    };
+    let polished = floor(0.05);
+    let rough = floor(0.5);
+    assert!(
+        (rough - polished).abs() < 0.25 * polished,
+        "roughness moves the coat's reflection, not the total light ({polished} vs {rough})"
+    );
+}
+
+/// Intel Open Image Denoise on a finished render, when its library is installed (`RUSTIUM_OIDN_LIB` names it): the
+/// error of 4 spp against a long run is far below the raw picture's.
+#[cfg(feature = "oidn")]
+#[test]
+fn open_image_denoise_cleans_a_finished_render() {
+    let Some(oidn) = rustium_render::Oidn::load() else {
+        eprintln!("skipped: the Open Image Denoise library is not installed");
+        return;
+    };
+    let gpu = gpu_or_skip!();
+    let (scene, camera) = showpiece();
+    let base = Setup {
+        ground: Ground::Studio,
+        ..Setup::default()
+    };
+    let reference = render(&gpu, &scene, &camera, &Setup { samples: 1024, ..base });
+    let raw = render(&gpu, &scene, &camera, &Setup { samples: 4, ..base });
+    let builtin = render(
+        &gpu,
+        &scene,
+        &camera,
+        &Setup {
+            samples: 4,
+            denoise: true,
+            ..base
+        },
+    );
+    let cleaned = oidn.denoise(&raw, None, None).unwrap();
+    let (raw_error, builtin_error, oidn_error) = (
+        rmse(&raw, &reference),
+        rmse(&builtin, &reference),
+        rmse(&cleaned, &reference),
+    );
+    eprintln!(
+        "4 spp against 1024 spp: raw {raw_error:.4}, built-in {builtin_error:.4}, Open Image Denoise {oidn_error:.4}"
+    );
+    assert!(
+        oidn_error < raw_error * 0.6,
+        "OIDN removes most of the noise ({oidn_error} vs {raw_error})"
+    );
+}
+
+/// A light whose strength comes through a link (a procedural pattern) must be sampled like a constant one: the same
+/// scene as the small light above, with the strength fed from a Value node, lights the floor as smoothly and to the
+/// same brightness. Before such voxels were listed as lights this was as noisy as an unsampled light (1.75).
+#[test]
+fn a_linked_emission_strength_is_sampled_as_a_light() {
+    let gpu = gpu_or_skip!();
+    let mut scene = Scene::new();
+    fill(&mut scene, IVec3::new(-10, 0, -10), IVec3::new(10, 0, 10), id(3));
+    fill(&mut scene, IVec3::new(0, 4, 0), IVec3::new(0, 4, 0), id(60));
+    shade(
+        &mut scene,
+        60,
+        SurfaceConstants {
+            emission_color: [255, 220, 160],
+            emission_strength: 0.0,
+            ..SurfaceConstants::MATTE
+        },
+    );
+    let index = u32::try_from(scene.material_graphs().len()).unwrap() - 1;
+    let value = scene.material_graphs()[index as usize].next_node_id();
+    let surface = scene.material_graphs()[index as usize].surface_output().unwrap().id;
+    for edit in [
+        GraphEdit::AddNode {
+            kind: GraphNodeKind::Value,
+            position: [0.0, 0.0],
+        },
+        GraphEdit::SetParam {
+            node: value,
+            param: 0,
+            value: ParamValue::Float(40.0),
+        },
+        GraphEdit::Connect {
+            from: rustium_core::OutputRef { node: value, socket: 0 },
+            to: rustium_core::InputRef {
+                node: surface,
+                socket: 5,
+            },
+        },
+    ] {
+        apply(&mut scene, &Command::EditMaterial { index, edit }).unwrap();
+    }
+    assert!(scene.material_graphs()[index as usize].emits_light());
+    let camera = Camera::looking_at(Vec3::new(0.0, 12.0, 14.0), Vec3::new(0.0, 0.0, 0.0));
+    let setup = |samples| Setup {
+        sky: Sky::Night,
+        ground: Ground::None,
+        sun_height: -30.0,
+        samples,
+        ..Setup::default()
+    };
+    let patch = |image: &TraceImage| {
+        let (cx, cy) = camera.pixel(Vec3::new(2.5, 1.0, 1.5));
+        let mut values = Vec::new();
+        for y in cy.saturating_sub(10)..cy + 10 {
+            for x in cx.saturating_sub(10)..cx + 10 {
+                values.push(luminance(image, (x, y)));
+            }
+        }
+        let mean = values.iter().sum::<f32>() / values.len() as f32;
+        let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / values.len() as f32;
+        (mean, variance.sqrt() / mean.max(1e-4))
+    };
+    let (mean, noise) = patch(&render(&gpu, &scene, &camera, &setup(16)));
+    let (reference, _) = patch(&render(&gpu, &scene, &camera, &setup(1024)));
+    eprintln!("linked light: mean {mean:.4} (long run {reference:.4}), relative noise {noise:.4}");
+    assert!(
+        (reference - 0.2523).abs() < 0.08 * 0.2523,
+        "the same brightness as the constant light ({reference})"
+    );
+    assert!(
+        noise < 0.9,
+        "the linked light is sampled directly (relative noise {noise})"
+    );
+}
+
+/// With one bright light among many dim ones, picking lights by power puts the samples where the light is: the floor
+/// under the bright one is as smooth as if the dim ones were not there, and the mean does not move.
+#[test]
+fn lights_are_picked_by_power() {
+    let gpu = gpu_or_skip!();
+    let build = |dim: bool| {
+        let mut scene = Scene::new();
+        fill(&mut scene, IVec3::new(-10, 0, -10), IVec3::new(10, 0, 10), id(3));
+        fill(&mut scene, IVec3::new(0, 4, 0), IVec3::new(0, 4, 0), id(60));
+        shade(
+            &mut scene,
+            60,
+            SurfaceConstants {
+                emission_color: [255, 220, 160],
+                emission_strength: 40.0,
+                ..SurfaceConstants::MATTE
+            },
+        );
+        if dim {
+            for x in -9..=9 {
+                fill(&mut scene, IVec3::new(x, 3, 9), IVec3::new(x, 3, 9), id(61));
+            }
+            shade(
+                &mut scene,
+                61,
+                SurfaceConstants {
+                    emission_color: [255, 255, 255],
+                    emission_strength: 0.05,
+                    ..SurfaceConstants::MATTE
+                },
+            );
+        }
+        scene
+    };
+    let camera = Camera::looking_at(Vec3::new(0.0, 12.0, 14.0), Vec3::new(0.0, 0.0, 0.0));
+    let setup = |samples| Setup {
+        sky: Sky::Night,
+        ground: Ground::None,
+        sun_height: -30.0,
+        samples,
+        ..Setup::default()
+    };
+    let patch = |image: &TraceImage| {
+        let (cx, cy) = camera.pixel(Vec3::new(2.5, 1.0, 1.5));
+        let mut values = Vec::new();
+        for y in cy.saturating_sub(10)..cy + 10 {
+            for x in cx.saturating_sub(10)..cx + 10 {
+                values.push(luminance(image, (x, y)));
+            }
+        }
+        let mean = values.iter().sum::<f32>() / values.len() as f32;
+        let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / values.len() as f32;
+        (mean, variance.sqrt() / mean.max(1e-4))
+    };
+    let alone = build(false);
+    let crowd = build(true);
+    let (alone_mean, alone_noise) = patch(&render(&gpu, &alone, &camera, &setup(16)));
+    let (mean, noise) = patch(&render(&gpu, &crowd, &camera, &setup(16)));
+    let (reference, _) = patch(&render(&gpu, &crowd, &camera, &setup(1024)));
+    eprintln!(
+        "alone: mean {alone_mean:.4} noise {alone_noise:.4}; with 19 dim lights: mean {mean:.4} (long run {reference:.4}) noise {noise:.4}"
+    );
+    assert!(
+        (reference - alone_mean).abs() < 0.1 * alone_mean,
+        "dim lights barely change the floor under the bright one ({reference} vs {alone_mean})"
+    );
+    assert!(
+        noise < alone_noise * 1.6,
+        "the bright light is still sampled almost as often (noise {noise} vs {alone_noise})"
+    );
+}
+
+/// A brushed metal floor under an image with a small bright patch: the highlight is found by sampling the image at the
+/// metal vertex, so 16 spp is smooth and agrees with a long run, which a ray that must hit the patch by chance does
+/// not.
+#[test]
+fn a_metal_floor_reflects_a_bright_patch_of_the_environment_smoothly() {
+    let gpu = gpu_or_skip!();
+    let mut scene = Scene::new();
+    fill(&mut scene, IVec3::new(-10, 0, -10), IVec3::new(10, 0, 10), id(61));
+    shade(
+        &mut scene,
+        61,
+        SurfaceConstants {
+            metallic: 1.0,
+            roughness: 0.35,
+            ..SurfaceConstants::MATTE
+        },
+    );
+    let camera = Camera::looking_at(Vec3::new(0.0, 14.0, 22.0), Vec3::new(0.0, 0.0, 0.0));
+    let (width, height) = (64_usize, 32_usize);
+    let mut rgb = vec![0.05_f32; width * height * 3];
+    for y in 4..8 {
+        for x in 40..48 {
+            rgb[(y * width + x) * 3..(y * width + x) * 3 + 3].fill(20.0);
+        }
+    }
+    let environment = rustium_render::Environment::from_rgb(width as u32, height as u32, &rgb).unwrap();
+    let patch = |image: &TraceImage| {
+        let (cx, cy) = pixel_of(&camera, Vec3::new(0.0, 0.0, 0.0));
+        let mut values = Vec::new();
+        for y in cy.saturating_sub(12)..cy + 12 {
+            for x in cx.saturating_sub(12)..cx + 12 {
+                values.push(luminance(image, (x, y)));
+            }
+        }
+        let mean = values.iter().sum::<f32>() / values.len() as f32;
+        let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / values.len() as f32;
+        (mean, variance.sqrt() / mean.max(1e-4))
+    };
+    let (mean, noise) = patch(&render_environment(&gpu, &scene, &camera, &environment, 1.0, 0.0, 16));
+    let (reference, _) = patch(&render_environment(&gpu, &scene, &camera, &environment, 1.0, 0.0, 2048));
+    eprintln!("metal under the environment: mean {mean:.4} (long run {reference:.4}), relative noise {noise:.4}");
+    assert!(mean.is_finite() && reference > 0.0);
+    assert!(
+        (mean - reference).abs() < 0.2 * reference,
+        "16 spp is near the long run ({mean} against {reference})"
+    );
+    assert!(
+        noise < 1.0,
+        "the highlight is sampled directly (relative noise {noise})"
+    );
+}
+
+/// Haze whose density comes through a link is sampled by delta tracking against the Max density input: a Value node
+/// of 0.5 gives the picture of a plain density of 0.5, and a Value above the bound is clipped to it.
+#[test]
+fn a_linked_haze_density_is_sampled_by_delta_tracking_up_to_its_bound() {
+    let gpu = gpu_or_skip!();
+    let camera = Camera::looking_at(Vec3::new(0.0, 6.0, 24.0), Vec3::new(0.0, 2.0, 0.0));
+    let (width, height) = (32_usize, 16_usize);
+    let mut rgb = vec![0.1_f32; width * height * 3];
+    for y in 6..10 {
+        for x in 6..10 {
+            rgb[(y * width + x) * 3..(y * width + x) * 3 + 3].fill(40.0);
+        }
+    }
+    let environment = rustium_render::Environment::from_rgb(width as u32, height as u32, &rgb).unwrap();
+    // `link` is the Value fed to the density and the bound, or `None` for a plain density.
+    let seen = |density: f32, link: Option<(f32, f32)>| {
+        let mut scene = Scene::new();
+        fill(&mut scene, IVec3::new(-3, 0, -3), IVec3::new(3, 4, 3), id(61));
+        let index = make_haze(&mut scene, 61, density, [1.0, 1.0, 1.0]);
+        if let Some((value, bound)) = link {
+            let graph = &scene.material_graphs()[index as usize];
+            let volume = graph.volume_output().unwrap().id;
+            let node = graph.next_node_id();
+            for edit in [
+                GraphEdit::AddNode {
+                    kind: GraphNodeKind::Value,
+                    position: [0.0, 0.0],
+                },
+                GraphEdit::SetParam {
+                    node,
+                    param: 0,
+                    value: ParamValue::Float(value),
+                },
+                GraphEdit::Connect {
+                    from: rustium_core::OutputRef { node, socket: 0 },
+                    to: rustium_core::InputRef {
+                        node: volume,
+                        socket: 0,
+                    },
+                },
+                GraphEdit::SetInput {
+                    node: volume,
+                    input: 3,
+                    value: InputValue::Float(bound),
+                },
+            ] {
+                apply(&mut scene, &Command::EditMaterial { index, edit }).unwrap();
+            }
+        }
+        let image = render_environment(&gpu, &scene, &camera, &environment, 1.0, 0.0, 128);
+        let (cx, cy) = pixel_of(&camera, Vec3::new(0.0, 2.0, 0.0));
+        let mut total = 0.0;
+        for y in cy - 4..cy + 4 {
+            for x in cx - 4..cx + 4 {
+                total += luminance(&image, (x, y));
+            }
+        }
+        total / 64.0
+    };
+    let plain = seen(0.5, None);
+    let tracked = seen(0.0, Some((0.5, 8.0)));
+    let clipped = seen(0.0, Some((20.0, 2.0)));
+    let plain_two = seen(2.0, None);
+    eprintln!(
+        "haze: plain 0.5 {plain:.4}, tracked 0.5 under bound 8 {tracked:.4}; plain 2 {plain_two:.4}, clipped {clipped:.4}"
+    );
+    assert!(
+        (tracked - plain).abs() < 0.08 * plain,
+        "a linked density equals the plain one ({tracked} against {plain})"
+    );
+    assert!(
+        (clipped - plain_two).abs() < 0.08 * plain_two,
+        "a density above the bound is clipped to it ({clipped} against {plain_two})"
+    );
 }

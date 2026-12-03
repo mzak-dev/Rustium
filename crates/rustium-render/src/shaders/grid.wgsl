@@ -17,19 +17,28 @@ fn vs_main(@builtin(vertex_index) index: u32) -> GridOutput {
     return out;
 }
 
-fn line_strength(coord: vec2<f32>) -> f32 {
-    let width = fwidth(coord);
-    let distance = abs(fract(coord - 0.5) - 0.5) / max(width, vec2<f32>(1e-4));
-    let line = 1.0 - min(min(distance.x, distance.y), 1.0);
-    // Fade lines out where they get denser than a few pixels apart, which would otherwise shimmer.
-    let density = max(width.x, width.y);
-    return line * (1.0 - smoothstep(0.15, 0.45, density));
+// Ben Golus' "best darn grid": lines are never thinner than a pixel (thin ones fade instead of aliasing), and where the
+// cells shrink below a pixel the grid melts into its average coverage, so there is no moire in the distance.
+// `coord` is in cells; `line_width` is the line's width in cells.
+fn line_strength(coord: vec2<f32>, line_width: f32) -> f32 {
+    let dx = dpdx(coord);
+    let dy = dpdy(coord);
+    let deriv = vec2<f32>(length(vec2<f32>(dx.x, dy.x)), length(vec2<f32>(dx.y, dy.y)));
+    let width = vec2<f32>(line_width);
+    let draw = clamp(width, deriv, vec2<f32>(0.5));
+    let aa = deriv * 1.5;
+    // Distance to the nearest line, in cells.
+    let distance = vec2<f32>(0.5) - abs(fract(coord) - vec2<f32>(0.5));
+    var grid = vec2<f32>(1.0) - smoothstep(draw * 0.5 - aa * 0.5, draw * 0.5 + aa * 0.5, distance);
+    grid *= saturate(width / draw);
+    grid = mix(grid, width, saturate(deriv * 2.0 - vec2<f32>(1.0)));
+    return mix(grid.x, 1.0, grid.y);
 }
 
 @fragment
 fn fs_main(in: GridOutput) -> @location(0) vec4<f32> {
-    let minor = line_strength(in.world);
-    let major = line_strength(in.world / camera.grid.x);
+    let minor = line_strength(in.world, 0.03);
+    let major = line_strength(in.world / camera.grid.x, 0.02);
     let fade = 1.0 - smoothstep(camera.grid.y * 0.35, camera.grid.y, distance(in.world, camera.grid.zw));
     var color = vec3<f32>(1.0);
     var alpha = max(minor * 0.05, major * 0.13);

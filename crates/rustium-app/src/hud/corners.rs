@@ -51,8 +51,8 @@ pub(crate) fn show(ctx: &Context, hud: &mut Hud<'_>) {
                 for (button, key) in all.into_iter().take(shown) {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.label(widgets::mono(button, 11.0).color(theme::TEXT));
-                        ui.label(RichText::new(hud.tr(key)).color(theme::MUTED).size(11.0));
+                        ui.label(widgets::mono(button, 11.0).color(theme::text()));
+                        ui.label(RichText::new(hud.tr(key)).color(theme::muted()).size(11.0));
                     });
                 }
             });

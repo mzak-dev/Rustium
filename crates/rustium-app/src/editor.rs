@@ -2,9 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use glam::{IVec3, Vec3};
 use rustium_core::{
-    Brush, BrushKind, ChunkCoord, ColorId, Command, Edit, Face, FillMode, GraphEdit, History, HitTarget, Mirror,
-    NodeId, Placement, Ray, RayHit, Scene, SceneHit, Selection, Shape, ShapeId, Transparency, Volume, Voxel, VoxelTool,
-    apply, brush_bounds, brush_positions, pick, pick_background, pick_scene, select_box, select_by_color,
+    Borders, Brush, BrushKind, ChunkCoord, ColorId, Command, Edit, Face, FillMode, GraphEdit, History, HitTarget,
+    Mirror, NodeId, Placement, Ray, RayHit, Scene, SceneHit, Selection, Shape, ShapeId, Transparency, Volume, Voxel,
+    VoxelTool, apply, brush_bounds, brush_positions, pick, pick_background, pick_scene, select_box, select_by_color,
 };
 use tracing::warn;
 
@@ -302,6 +302,8 @@ pub(crate) struct Editor {
     transparency_stale: bool,
     /// Increases with every change to the Scene; the path tracer re-uploads when it moves.
     pub(crate) revision: u64,
+    /// The pointer's picking structure and the revision it was built for; rebuilt when the Scene changed.
+    pick_index: Option<(u64, rustium_core::PickIndex)>,
 }
 
 /// Default hotbar: two greys and eight hues from the default Palette (8 greys, then 11 hues × 8 shades).
@@ -361,6 +363,7 @@ impl Editor {
             transparency: Transparency::OPAQUE,
             transparency_stale: true,
             revision: 0,
+            pick_index: None,
         }
     }
 
@@ -598,6 +601,7 @@ impl Editor {
                 Brush {
                     kind: BrushKind::Face,
                     size: drag.depth,
+                    extent: None,
                 },
             )),
             _ => {
@@ -762,11 +766,25 @@ impl Editor {
         } else {
             self.focus
         };
-        self.hover = pick_scene(&self.scene, ray, PICK_DISTANCE, within);
+        if self
+            .pick_index
+            .as_ref()
+            .is_none_or(|(revision, _)| *revision != self.revision)
+        {
+            self.pick_index = Some((self.revision, rustium_core::PickIndex::build(&self.scene)));
+        }
+        let index = self.pick_index.as_ref().map(|(_, index)| index);
+        let pick = |within| {
+            index.map_or_else(
+                || pick_scene(&self.scene, ray, PICK_DISTANCE, within),
+                |index| index.pick(&self.scene, ray, PICK_DISTANCE, within),
+            )
+        };
+        self.hover = pick(within);
         self.view_hit = if within == NodeId::ROOT {
             self.hover
         } else {
-            pick_scene(&self.scene, ray, PICK_DISTANCE, NodeId::ROOT)
+            pick(NodeId::ROOT)
         };
         if within == self.focus {
             // A stroke aims at the Model as it was at the press; an empty Model offers a background on every side.
@@ -903,7 +921,7 @@ impl Editor {
             if let Some(changed) = self
                 .history
                 .undo(&mut self.scene)
-                .map(|edit| edit.changed_chunks().collect::<Vec<_>>())
+                .map(|edit| edit.changed_chunk_borders().collect::<Vec<_>>())
             {
                 self.mark_dirty(changed);
                 self.revision += 1;
@@ -1075,6 +1093,7 @@ impl Editor {
         let brush = Brush {
             kind: BrushKind::Face,
             size: drag.depth,
+            extent: None,
         };
         let edit = self.run_brush(drag.tool, brush, drag.anchor, None, drag.mirror)?;
         self.note_voxels(EditPhase::Commit, &edit, drag.anchor, drag.mirror);
@@ -1295,7 +1314,7 @@ impl Editor {
 
     /// Bookkeeping for an Edit that is already applied to the Scene: remesh, re-upload, bump the revision.
     fn note_applied(&mut self, edit: &Edit) {
-        let changed: Vec<(ShapeId, ChunkCoord)> = edit.changed_chunks().collect();
+        let changed: Vec<_> = edit.changed_chunk_borders().collect();
         self.mark_dirty(changed);
         self.revision += 1;
         self.mark_materials(edit.touches_materials());
@@ -1366,7 +1385,7 @@ impl Editor {
             // Nothing to undo or redo: the document must not look edited.
             return;
         };
-        let changed: Vec<_> = edit.changed_chunks().collect();
+        let changed: Vec<_> = edit.changed_chunk_borders().collect();
         let colors = edit.touches_materials();
         let selection = match phase {
             EditPhase::Undo => edit.selection_before(),
@@ -1467,25 +1486,43 @@ impl Editor {
         &self.transparency
     }
 
-    /// Marks chunks and their 26 neighbours (borders affect culling and AO) for remeshing.
-    // ponytail: remeshes every existing neighbour; narrow it to the touched borders if strokes stutter.
-    pub(crate) fn mark_dirty(&mut self, chunks: Vec<(ShapeId, ChunkCoord)>) {
-        for (shape, coord) in chunks {
-            for z in -1..=1 {
-                for y in -1..=1 {
-                    for x in -1..=1 {
-                        let neighbour = ChunkCoord(coord.0 + IVec3::new(x, y, z));
-                        let exists = self
-                            .scene
-                            .shape(shape)
-                            .is_some_and(|shape| shape.chunk(neighbour).is_some());
-                        if neighbour == coord || exists {
-                            self.dirty.insert((shape, neighbour));
-                        }
-                    }
+    /// Marks chunks for remeshing, and the neighbours that read a changed border voxel (hidden faces and ambient
+    /// occlusion look one voxel across the border, diagonally too).
+    pub(crate) fn mark_dirty(&mut self, chunks: Vec<(ShapeId, ChunkCoord, Borders)>) {
+        for (shape, coord, borders) in chunks {
+            self.dirty.insert((shape, coord));
+            for offset in borders.neighbour_offsets() {
+                let neighbour = ChunkCoord(coord.0 + offset);
+                let exists = self
+                    .scene
+                    .shape(shape)
+                    .is_some_and(|shape| shape.chunk(neighbour).is_some());
+                if exists {
+                    self.dirty.insert((shape, neighbour));
                 }
             }
         }
+    }
+
+    /// Orders `chunks` so the ones the pointer is over (and then the nearest ones) are meshed first, then the rest by
+    /// distance, so an edit shows at once even when a large batch is waiting.
+    pub(crate) fn prioritise(&self, chunks: &mut [(ShapeId, ChunkCoord)]) {
+        let focus = self.hover.as_ref().and_then(|hit| {
+            let node = hit.node?;
+            let (shape, _) = self.scene.model_shape(node)?;
+            Some((shape, ChunkCoord::of(hit.local.voxel).0))
+        });
+        sort_by_focus(chunks, focus);
+    }
+
+    /// Puts chunks back to be remeshed on a later frame (their neighbours were handled with them).
+    pub(crate) fn requeue(&mut self, chunks: impl IntoIterator<Item = (ShapeId, ChunkCoord)>) {
+        self.dirty.extend(chunks);
+    }
+
+    /// Whether chunks wait for remeshing.
+    pub(crate) fn has_dirty(&self) -> bool {
+        !self.dirty.is_empty()
     }
 
     /// Chunks to remesh since the last call, and whether every GPU chunk must be dropped first.
@@ -1515,6 +1552,17 @@ impl Editor {
         }
         (reset, self.dirty.drain().collect())
     }
+}
+
+/// Sorts by (is not the focus Shape, Chebyshev distance to the focus chunk); without focus the order is unchanged.
+fn sort_by_focus(chunks: &mut [(ShapeId, ChunkCoord)], focus: Option<(ShapeId, IVec3)>) {
+    let Some((shape, at)) = focus else {
+        return;
+    };
+    chunks.sort_by_key(|(candidate, coord)| {
+        let gap = (coord.0 - at).abs().max_element();
+        (*candidate != shape, gap)
+    });
 }
 
 fn merge(first: Option<Edit>, next: Option<Edit>) -> Option<Edit> {
@@ -1574,6 +1622,29 @@ fn plane_cell(ray: Ray, axis: usize, coordinate: f32) -> Option<IVec3> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn chunks_under_the_pointer_are_meshed_first() {
+        let (near, far) = (ShapeId::from_raw(1), ShapeId::from_raw(2));
+        let mut chunks = vec![
+            (far, ChunkCoord(IVec3::ZERO)),
+            (near, ChunkCoord(IVec3::new(5, 0, 0))),
+            (near, ChunkCoord(IVec3::new(1, 0, 0))),
+            (near, ChunkCoord(IVec3::ZERO)),
+        ];
+        sort_by_focus(&mut chunks, Some((near, IVec3::ZERO)));
+        let order: Vec<_> = chunks.iter().map(|(shape, coord)| (shape.get(), coord.0.x)).collect();
+        assert_eq!(order, vec![(1, 0), (1, 1), (1, 5), (2, 0)]);
+    }
+
+    #[test]
+    fn without_a_pointer_the_order_is_unchanged() {
+        let a = ShapeId::from_raw(1);
+        let mut chunks = vec![(a, ChunkCoord(IVec3::new(3, 0, 0))), (a, ChunkCoord(IVec3::ZERO))];
+        let before = chunks.clone();
+        sort_by_focus(&mut chunks, None);
+        assert_eq!(chunks, before);
+    }
+
     use super::*;
 
     fn down(x: i32, z: i32) -> Ray {

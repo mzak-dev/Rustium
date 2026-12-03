@@ -107,7 +107,7 @@ fn atrous(id: vec2<u32>, spacing: i32) {
     let centre_blur = defocus_blur(snap(pixel), centre_geometry.w);
     let centre_luminance = luminance(centre.rgb);
     // Fewer samples mean more noise, so the colour term gets looser.
-    let sigma_color = clamp(2.5 / sqrt(f32(max(resolve.options.z, 1u))), 0.12, 1.0);
+    let sigma_color = clamp(0.6 / sqrt(f32(max(resolve.options.z, 1u))), 0.05, 0.4);
     var weights = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
 
     var total = vec4<f32>(0.0);

@@ -1,12 +1,13 @@
 //! The Scene tab of the inspector: breadcrumb, Node tree with Instance counters, flags, rename and drag to
 //! reparent, and the properties of the selected Node.
 
-use egui::{Align2, Color32, DragValue, FontId, Grid, RichText, Sense, Stroke, TextEdit, Ui, vec2};
+use egui::{Align2, Color32, FontId, Grid, RichText, Sense, Stroke, TextEdit, Ui, vec2};
 use fluent_bundle::FluentValue;
 use glam::IVec3;
 use rustium_core::{Command, NodeId, Orientation, Transform};
 
 use super::Hud;
+use super::widgets::number_field::{NumberSpec, vec3_field};
 use super::widgets::{self, Look};
 use crate::editor::SelectionEdit;
 use crate::icons::Icon;
@@ -46,20 +47,18 @@ enum DropSpot {
     After,
 }
 
+/// The Scene island: breadcrumb, toolbar and the tree.
 pub(super) fn show(ui: &mut Ui, hud: &mut Hud<'_>) {
     breadcrumb(ui, hud);
     toolbar(ui, hud);
     let separator = ui.available_rect_before_wrap();
     ui.painter()
-        .hline(separator.x_range(), separator.top(), Stroke::new(1.0, theme::BORDER));
+        .hline(separator.x_range(), separator.top(), Stroke::new(1.0, theme::border()));
     tree(ui, hud);
-    let separator = ui.available_rect_before_wrap();
-    ui.painter().hline(
-        separator.x_range(),
-        separator.top() + 6.0,
-        Stroke::new(1.0, theme::BORDER),
-    );
-    ui.add_space(12.0);
+}
+
+/// The Inspector island: properties of the selected node.
+pub(super) fn show_properties(ui: &mut Ui, hud: &mut Hud<'_>) {
     properties(ui, hud);
 }
 
@@ -78,14 +77,17 @@ fn breadcrumb(ui: &mut Ui, hud: &mut Hud<'_>) {
                 for (index, node) in path.iter().enumerate() {
                     let last = index + 1 == path.len();
                     if index > 0 {
-                        ui.label(RichText::new("/").color(theme::DISABLED).size(11.0));
+                        ui.label(RichText::new("/").color(theme::disabled()).size(11.0));
                     }
                     let name = node_label(hud, *node);
                     if last {
                         ui.label(RichText::new(name).font(theme::bold(11.0)))
                             .on_hover_text(hud.tr("breadcrumb-hint"));
                     } else if ui
-                        .add(egui::Label::new(RichText::new(name).color(theme::MUTED).size(11.0)).sense(Sense::click()))
+                        .add(
+                            egui::Label::new(RichText::new(name).color(theme::muted()).size(11.0))
+                                .sense(Sense::click()),
+                        )
                         .on_hover_text(hud.tr("breadcrumb-hint"))
                         .clicked()
                     {
@@ -118,13 +120,19 @@ fn toolbar(ui: &mut Ui, hud: &mut Hud<'_>) {
                     hud.editor.select_nodes(&created, SelectionEdit::Replace);
                 }
                 if widgets::text_button(ui, &hud.tr("scene-new-group"), 26.0, Look::Plain, true).clicked() {
-                    let name = hud.tr("node-new-group-name");
-                    let adopt = hud.editor.node_selection.clone();
-                    let created = hud.editor.execute(&Command::NewGroup { parent, name, adopt });
-                    hud.editor.select_nodes(&created, SelectionEdit::Replace);
+                    new_group(hud);
                 }
             });
         });
+}
+
+/// Makes a Group (adopting the selected Nodes) next to the Focus and selects it.
+pub(super) fn new_group(hud: &mut Hud<'_>) {
+    let parent = group_for_new_nodes(hud);
+    let name = hud.tr("node-new-group-name");
+    let adopt = hud.editor.node_selection.clone();
+    let created = hud.editor.execute(&Command::NewGroup { parent, name, adopt });
+    hud.editor.select_nodes(&created, SelectionEdit::Replace);
 }
 
 /// The Group new Nodes go into: the Focus when it is a Group, otherwise the Focus's parent.
@@ -180,6 +188,7 @@ fn tree(ui: &mut Ui, hud: &mut Hud<'_>) {
     let rows = collect_rows(hud);
     let mut pending: Option<Command> = None;
     let mut renaming = hud.ui.renaming.take();
+    let mut row_ids: Vec<egui::Id> = Vec::with_capacity(rows.len());
     egui::ScrollArea::vertical()
         .id_salt("scene-tree")
         .max_height(300.0)
@@ -188,10 +197,13 @@ fn tree(ui: &mut Ui, hud: &mut Hud<'_>) {
             egui::Frame::new().inner_margin(4).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 for row in &rows {
-                    row_ui(ui, hud, row, &rows, &mut renaming, &mut pending);
+                    row_ui(ui, hud, row, &rows, &mut renaming, &mut pending, &mut row_ids);
                 }
             });
         });
+    if renaming.is_none() {
+        keyboard(ui, hud, &rows, &row_ids);
+    }
     hud.ui.renaming = renaming;
     if let Some(command) = pending {
         let created = hud.editor.execute(&command);
@@ -201,6 +213,58 @@ fn tree(ui: &mut Ui, hud: &mut Hud<'_>) {
     }
 }
 
+/// Roving focus in the tree: while a row has keyboard focus, Up/Down/Home/End move the selection between rows and
+/// Left/Right fold and unfold a group.
+fn keyboard(ui: &Ui, hud: &mut Hud<'_>, rows: &[Row], row_ids: &[egui::Id]) {
+    let Some(from) = row_ids.iter().position(|id| ui.memory(|memory| memory.has_focus(*id))) else {
+        return;
+    };
+    let Some(row) = rows.get(from) else {
+        return;
+    };
+    let id = row.id;
+    if row.is_group
+        && row.has_children
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft))
+    {
+        if row.expanded {
+            hud.ui.collapsed.insert(id);
+        } else if let Some(parent) = row.parent {
+            // Already folded: Left goes to the parent row.
+            if let Some(at) = rows.iter().position(|candidate| candidate.id == parent) {
+                focus_row(ui, hud, rows, row_ids, at);
+            }
+        }
+        return;
+    }
+    if row.is_group
+        && row.has_children
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight))
+    {
+        hud.ui.collapsed.remove(&id);
+        return;
+    }
+    let available = vec![true; rows.len()];
+    for key in [
+        egui::Key::ArrowUp,
+        egui::Key::ArrowDown,
+        egui::Key::Home,
+        egui::Key::End,
+    ] {
+        if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key))
+            && let Some(to) = super::widgets::roving::target(from, &available, key)
+        {
+            focus_row(ui, hud, rows, row_ids, to);
+            return;
+        }
+    }
+}
+
+fn focus_row(ui: &Ui, hud: &mut Hud<'_>, rows: &[Row], row_ids: &[egui::Id], to: usize) {
+    ui.memory_mut(|memory| memory.request_focus(row_ids[to]));
+    hud.editor.select_nodes(&[rows[to].id], SelectionEdit::Replace);
+}
+
 fn row_ui(
     ui: &mut Ui,
     hud: &mut Hud<'_>,
@@ -208,16 +272,18 @@ fn row_ui(
     rows: &[Row],
     renaming: &mut Option<(NodeId, String)>,
     pending: &mut Option<Command>,
+    row_ids: &mut Vec<egui::Id>,
 ) {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click_and_drag());
+    row_ids.push(response.id);
     let is_root = row.id == NodeId::ROOT;
     if !is_root {
         response.dnd_set_drag_payload(row.id);
     }
     let fill = if row.selected {
-        theme::ACTIVE
+        theme::active()
     } else if response.hovered() {
-        theme::HOVER
+        theme::hover()
     } else {
         Color32::TRANSPARENT
     };
@@ -228,7 +294,7 @@ fn row_ui(
     }
 
     let dimmed = row.hidden || row.inherited_off;
-    let text_color = if dimmed { theme::DISABLED } else { theme::TEXT };
+    let text_color = if dimmed { theme::disabled() } else { theme::text() };
     let mut x = rect.left() + 8.0 + row.depth as f32 * INDENT;
     let centre_y = rect.center().y;
 
@@ -244,7 +310,7 @@ fn row_ui(
         icon.paint(
             ui.painter(),
             chevron,
-            if click.hovered() { theme::TEXT } else { theme::MUTED },
+            if click.hovered() { theme::text() } else { theme::muted() },
         );
         if click.clicked() {
             if row.expanded {
@@ -259,7 +325,7 @@ fn row_ui(
     icon.paint(
         ui.painter(),
         egui::Rect::from_center_size(egui::pos2(x + 7.0, centre_y), vec2(14.0, 14.0)),
-        if dimmed { theme::DISABLED } else { theme::SOFT },
+        if dimmed { theme::disabled() } else { theme::soft() },
     );
     x += 22.0;
 
@@ -276,9 +342,9 @@ fn row_ui(
                 (Flag::Hide, false) => Icon::Eye,
             };
             let color = match (on, click.hovered()) {
-                (_, true) => theme::TEXT,
-                (true, false) => theme::SOFT,
-                (false, false) => theme::DISABLED,
+                (_, true) => theme::text(),
+                (true, false) => theme::soft(),
+                (false, false) => theme::disabled(),
             };
             icon.paint(ui.painter(), button, color);
             if click.clicked() {
@@ -403,66 +469,76 @@ fn context_menu(
     if !hud.editor.node_selection.contains(&row.id) && row.id != NodeId::ROOT {
         hud.editor.select_nodes(&[row.id], SelectionEdit::Replace);
     }
+    #[expect(clippy::items_after_statements, reason = "the enum belongs to the row it labels")]
+    #[derive(Clone, Copy)]
+    enum Act {
+        StepIn,
+        Rename,
+        Duplicate,
+        DuplicateInstance,
+        MakeUnique,
+        Merge,
+        Split,
+        Delete,
+    }
     let is_root = row.id == NodeId::ROOT;
     let selected = hud.editor.node_selection.clone();
-    let item =
-        |ui: &mut Ui, label: String, enabled: bool| ui.add_enabled(enabled, egui::Button::new(label).frame(false));
-    if item(ui, hud.tr("node-step-in"), true).clicked() {
-        hud.editor.step_in(row.id);
-        ui.close();
-    }
-    if item(ui, hud.tr("node-rename"), !is_root).clicked() {
-        *renaming = Some((row.id, row.name.clone()));
-        ui.close();
-    }
-    ui.separator();
-    if item(ui, hud.tr("node-duplicate"), !is_root).clicked() {
-        *pending = Some(Command::Duplicate { node: row.id });
-        ui.close();
-    }
-    if item(ui, hud.tr("node-duplicate-instance"), !is_root).clicked() {
-        *pending = Some(Command::DuplicateAsInstance { node: row.id });
-        ui.close();
-    }
-    if item(
-        ui,
-        hud.tr("node-make-unique"),
-        !is_root && (row.is_group || row.instances > 1),
-    )
-    .clicked()
-    {
-        *pending = Some(Command::MakeUnique { node: row.id });
-        ui.close();
-    }
-    ui.separator();
-    if item(
-        ui,
-        hud.tr("node-merge"),
-        selected.len() >= 2 || row.is_group && !is_root,
-    )
-    .clicked()
-    {
-        let nodes = if selected.len() >= 2 { selected } else { vec![row.id] };
-        *pending = Some(Command::Merge { nodes });
-        ui.close();
-    }
     let can_split = hud.editor.focus == row.id && !row.is_group && !hud.editor.selection.is_empty();
-    if item(ui, hud.tr("node-split"), can_split).clicked() {
-        let name = hud
-            .i18n
-            .tr_args("node-split-name", &[("name", FluentValue::from(row.name.clone()))]);
-        *pending = Some(Command::Split {
-            model: row.id,
-            selection: hud.editor.selection.clone(),
-            name,
-        });
-        ui.close();
+    let entries = [
+        (Act::StepIn, "node-step-in", true, false),
+        (Act::Rename, "node-rename", !is_root, true),
+        (Act::Duplicate, "node-duplicate", !is_root, false),
+        (Act::DuplicateInstance, "node-duplicate-instance", !is_root, false),
+        (
+            Act::MakeUnique,
+            "node-make-unique",
+            !is_root && (row.is_group || row.instances > 1),
+            true,
+        ),
+        (
+            Act::Merge,
+            "node-merge",
+            selected.len() >= 2 || row.is_group && !is_root,
+            false,
+        ),
+        (Act::Split, "node-split", can_split, true),
+        (Act::Delete, "node-delete", !is_root, false),
+    ];
+    let items: Vec<widgets::menu::Item> = entries
+        .iter()
+        .map(|(_, key, enabled, divider)| {
+            let item = widgets::menu::Item::new(hud.tr(key)).enabled(*enabled);
+            if *divider { item.divider() } else { item }
+        })
+        .collect();
+    let Some(index) = widgets::menu::show(ui, egui::Id::unique(("node-menu", row.id)), &items) else {
+        return;
+    };
+    match entries[index].0 {
+        Act::StepIn => {
+            hud.editor.step_in(row.id);
+        }
+        Act::Rename => *renaming = Some((row.id, row.name.clone())),
+        Act::Duplicate => *pending = Some(Command::Duplicate { node: row.id }),
+        Act::DuplicateInstance => *pending = Some(Command::DuplicateAsInstance { node: row.id }),
+        Act::MakeUnique => *pending = Some(Command::MakeUnique { node: row.id }),
+        Act::Merge => {
+            let nodes = if selected.len() >= 2 { selected } else { vec![row.id] };
+            *pending = Some(Command::Merge { nodes });
+        }
+        Act::Split => {
+            let name = hud
+                .i18n
+                .tr_args("node-split-name", &[("name", FluentValue::from(row.name.clone()))]);
+            *pending = Some(Command::Split {
+                model: row.id,
+                selection: hud.editor.selection.clone(),
+                name,
+            });
+        }
+        Act::Delete => *pending = Some(Command::Delete { node: row.id }),
     }
-    ui.separator();
-    if item(ui, hud.tr("node-delete"), !is_root).clicked() {
-        *pending = Some(Command::Delete { node: row.id });
-        ui.close();
-    }
+    ui.close();
 }
 
 /// Highlights the drop spot while a Node is dragged over `row` and moves the Node when it is released.
@@ -595,96 +671,129 @@ fn properties(ui: &mut Ui, hud: &mut Hud<'_>) {
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(10, 4))
         .show(ui, |ui| {
-            Grid::new("node-properties")
-                .num_columns(2)
-                .min_col_width(72.0)
-                .spacing(vec2(8.0, 8.0))
-                .show(ui, |ui| {
-                    ui.label(widgets::muted(hud.tr("prop-name")));
-                    if let Some(text) = widgets::text_field(
-                        ui,
-                        egui::IdSalt::new(("node-name", node.get())),
-                        &name,
-                        !is_root,
-                        None,
-                        150.0,
-                    ) {
-                        command = Some(Command::Rename { node, name: text });
-                    }
-                    ui.end_row();
-
-                    ui.label(widgets::muted(hud.tr("prop-voxel-size")));
-                    ui.label(widgets::mono(format_length(voxel_size), 11.0));
-                    ui.end_row();
-
-                    ui.label(widgets::muted(hud.tr("prop-size")));
-                    match volume {
-                        Some(volume) => {
-                            let size = volume.size();
-                            ui.label(widgets::mono(format!("{} × {} × {}", size.x, size.y, size.z), 11.0));
-                        }
-                        None => {
-                            ui.label(widgets::muted(hud.tr("prop-empty")));
-                        }
-                    }
-                    ui.end_row();
-
-                    ui.label(widgets::muted(hud.tr("prop-world-size")));
-                    match world {
-                        Some(world) => {
-                            let size = world.size().as_vec3() * voxel_size;
-                            ui.label(widgets::mono(
-                                format!("{:.2} × {:.2} × {:.2} m", size.x, size.y, size.z),
-                                11.0,
-                            ));
-                        }
-                        None => {
-                            ui.label(widgets::muted("—"));
-                        }
-                    }
-                    ui.end_row();
-
-                    ui.label(widgets::muted(hud.tr("prop-used")));
-                    ui.label(widgets::mono(used.to_string(), 11.0));
-                    ui.end_row();
-
-                    if instances > 1 {
-                        ui.label(widgets::muted(hud.tr("prop-instances")));
-                        ui.label(widgets::mono(format!("×{instances}"), 11.0));
-                        ui.end_row();
-                    }
-
-                    if !is_root {
-                        ui.label(widgets::muted(hud.tr("prop-position")));
-                        ui.horizontal(|ui| {
-                            let mut offset = transform.offset;
-                            let mut changed = false;
-                            for axis in 0..3 {
-                                changed |= ui.add(DragValue::new(&mut offset[axis]).speed(0.2)).changed();
+            object_header(ui, hud, &name, entry.is_group(), used);
+            ui.add_space(6.0);
+            if hud.ui.mode == super::Mode::World {
+                if !is_root {
+                    placement(ui, hud, node, transform, instances, &mut command);
+                }
+                return;
+            }
+            if let Some(op) = edit_section(ui, hud, node)
+                && let Some((_, shape)) = hud.editor.scene.model_shape(node)
+            {
+                let voxels: Vec<_> = shape.voxels().collect();
+                let batch = super::model_edit::batch(&voxels, op);
+                if !batch.is_empty() {
+                    command = Some(Command::SetVoxels {
+                        model: node,
+                        voxels: batch,
+                    });
+                }
+            }
+            let model_section = widgets::structure::property_section(
+                ui,
+                ("model-section", node.get()),
+                &hud.tr("ins-model"),
+                true,
+                |ui| {
+                    Grid::new("node-properties")
+                        .num_columns(2)
+                        .min_col_width(72.0)
+                        .spacing(vec2(8.0, 8.0))
+                        .show(ui, |ui| {
+                            ui.label(widgets::muted(hud.tr("prop-name")));
+                            if let Some(text) = widgets::text_field(
+                                ui,
+                                egui::IdSalt::new(("node-name", node.get())),
+                                &name,
+                                !is_root,
+                                None,
+                                150.0,
+                            ) {
+                                command = Some(Command::Rename { node, name: text });
                             }
-                            if changed {
-                                command = Some(Command::SetTransform {
-                                    node,
-                                    transform: Transform { offset, ..transform },
+                            ui.end_row();
+
+                            ui.label(widgets::muted(hud.tr("prop-voxel-size")));
+                            ui.label(widgets::mono(format_length(voxel_size), 11.0));
+                            ui.end_row();
+
+                            ui.label(widgets::muted(hud.tr("prop-size")));
+                            match volume {
+                                Some(volume) => {
+                                    let size = volume.size();
+                                    ui.label(widgets::mono(format!("{} × {} × {}", size.x, size.y, size.z), 11.0));
+                                }
+                                None => {
+                                    ui.label(widgets::muted(hud.tr("prop-empty")));
+                                }
+                            }
+                            ui.end_row();
+
+                            ui.label(widgets::muted(hud.tr("prop-world-size")));
+                            match world {
+                                Some(world) => {
+                                    let size = world.size().as_vec3() * voxel_size;
+                                    ui.label(widgets::mono(
+                                        format!("{:.2} × {:.2} × {:.2} m", size.x, size.y, size.z),
+                                        11.0,
+                                    ));
+                                }
+                                None => {
+                                    ui.label(widgets::muted("—"));
+                                }
+                            }
+                            ui.end_row();
+
+                            ui.label(widgets::muted(hud.tr("prop-used")));
+                            ui.label(widgets::mono(used.to_string(), 11.0));
+                            ui.end_row();
+
+                            if instances > 1 {
+                                ui.label(widgets::muted(hud.tr("prop-instances")));
+                                ui.label(widgets::mono(format!("×{instances}"), 11.0));
+                                ui.end_row();
+                            }
+
+                            if !is_root {
+                                ui.label(widgets::muted(hud.tr("prop-position")));
+                                let mut position = transform.offset.to_array().map(f64::from);
+                                let spec = NumberSpec {
+                                    step: 1.0,
+                                    decimals: 0,
+                                    ..NumberSpec::default()
+                                };
+                                if vec3_field(ui, ("position", node), &mut position, spec) {
+                                    #[expect(clippy::cast_possible_truncation, reason = "an offset in whole voxels")]
+                                    let offset = IVec3::from_array(position.map(|v| v.round() as i32));
+                                    command = Some(Command::SetTransform {
+                                        node,
+                                        transform: Transform { offset, ..transform },
+                                    });
+                                }
+                                ui.end_row();
+
+                                ui.label(widgets::muted(hud.tr("prop-orientation")));
+                                ui.horizontal(|ui| {
+                                    if widgets::text_button(ui, &hud.tr("prop-rotate"), 24.0, Look::Plain, true)
+                                        .clicked()
+                                    {
+                                        command = turned(&hud.editor.scene, node, Orientation::rotation(1, 1))
+                                            .map(|transform| Command::SetTransform { node, transform });
+                                    }
+                                    if widgets::text_button(ui, &hud.tr("prop-flip"), 24.0, Look::Plain, true).clicked()
+                                    {
+                                        command = turned(&hud.editor.scene, node, Orientation::mirror(0))
+                                            .map(|transform| Command::SetTransform { node, transform });
+                                    }
                                 });
+                                ui.end_row();
                             }
                         });
-                        ui.end_row();
-
-                        ui.label(widgets::muted(hud.tr("prop-orientation")));
-                        ui.horizontal(|ui| {
-                            if widgets::text_button(ui, &hud.tr("prop-rotate"), 24.0, Look::Plain, true).clicked() {
-                                command = turned(&hud.editor.scene, node, Orientation::rotation(1, 1))
-                                    .map(|transform| Command::SetTransform { node, transform });
-                            }
-                            if widgets::text_button(ui, &hud.tr("prop-flip"), 24.0, Look::Plain, true).clicked() {
-                                command = turned(&hud.editor.scene, node, Orientation::mirror(0))
-                                    .map(|transform| Command::SetTransform { node, transform });
-                            }
-                        });
-                        ui.end_row();
-                    }
-                });
+                },
+            );
+            let _ = model_section;
         });
     if let Some(command) = command {
         hud.editor.execute(&command);
@@ -727,4 +836,150 @@ fn parent_space_volume(
         result = Some(result.map_or(moved, |total| total.including(moved.min).including(moved.max)));
     }
     result.or(Some(rustium_core::Volume::point(IVec3::ZERO)))
+}
+
+/// Icon, name and a one-line summary of the selected Node, as the top of the Inspector.
+fn object_header(ui: &mut Ui, hud: &Hud<'_>, name: &str, is_group: bool, voxels: u64) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+    ui.painter().rect_filled(rect, 7, theme::hover());
+    let icon = if is_group { Icon::Folder } else { Icon::Cube };
+    icon.paint(
+        ui.painter(),
+        egui::Rect::from_center_size(rect.left_center() + vec2(16.0, 0.0), egui::Vec2::splat(16.0)),
+        theme::soft(),
+    );
+    let title = ui
+        .painter()
+        .layout_no_wrap(name.to_owned(), theme::bold(13.0), theme::text_strong());
+    let width = title.size().x;
+    ui.painter().galley(
+        rect.left_center() + vec2(32.0, -title.size().y / 2.0),
+        title,
+        theme::text_strong(),
+    );
+    let summary = if is_group {
+        hud.tr("object-group")
+    } else {
+        format!("{} \u{b7} {voxels} {}", hud.tr("object-model"), hud.tr("object-voxels"))
+    };
+    ui.painter().text(
+        rect.left_center() + vec2(32.0 + width + 8.0, 1.0),
+        egui::Align2::LEFT_CENTER,
+        summary,
+        FontId::monospace(11.0),
+        theme::muted(),
+    );
+}
+
+/// A row of equal, outlined buttons that share the width; returns the one clicked.
+fn button_row(ui: &mut Ui, labels: &[&str]) -> Option<usize> {
+    let mut clicked = None;
+    ui.columns(3, |columns| {
+        for (index, label) in labels.iter().enumerate() {
+            let button = egui::Button::new(RichText::new(*label).color(theme::text()))
+                .fill(Color32::TRANSPARENT)
+                .stroke(Stroke::new(1.0, theme::border()))
+                .min_size(vec2(0.0, 28.0));
+            if columns[index]
+                .add_sized(vec2(columns[index].available_width(), 28.0), button)
+                .clicked()
+            {
+                clicked = Some(index);
+            }
+        }
+    });
+    clicked
+}
+
+/// The Edit section: whole-Model voxel operations. Returns the one picked this frame; only Models have voxels.
+fn edit_section(ui: &mut Ui, hud: &Hud<'_>, node: NodeId) -> Option<super::model_edit::Op> {
+    use super::model_edit::Op;
+    hud.editor.scene.model_shape(node)?;
+    let mut picked = None;
+    widgets::structure::property_section(ui, "edit-section", &hud.tr("ins-edit"), true, |ui| {
+        let fill = hud.tr("ins-fill");
+        let clear = hud.tr("ins-clear");
+        match button_row(ui, &[&fill, &clear]) {
+            Some(0) => picked = Some(Op::Fill(hud.editor.color())),
+            Some(_) => picked = Some(Op::Clear),
+            None => {}
+        }
+        ui.label(widgets::muted(hud.tr("prop-rotate")));
+        if let Some(axis) = button_row(ui, &["X", "Y", "Z"]) {
+            picked = Some(Op::Rotate(axis));
+        }
+        ui.label(widgets::muted(hud.tr("ins-flip")));
+        if let Some(axis) = button_row(ui, &["X", "Y", "Z"]) {
+            picked = Some(Op::Flip(axis));
+        }
+        ui.label(widgets::muted(hud.tr("ins-scale")));
+        match button_row(ui, &["2\u{d7}", "\u{bd}"]) {
+            Some(0) => picked = Some(Op::Double),
+            Some(_) => picked = Some(Op::Halve),
+            None => {}
+        }
+    });
+    picked
+}
+
+/// World mode's Inspector: where the Node stands (Position, quarter turns, flips) and how many Instances share it.
+fn placement(
+    ui: &mut Ui,
+    hud: &Hud<'_>,
+    node: NodeId,
+    transform: Transform,
+    instances: usize,
+    command: &mut Option<Command>,
+) {
+    widgets::structure::property_section(ui, "placement-section", &hud.tr("ins-placement"), true, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(widgets::muted(hud.tr("prop-position")));
+            let mut position = transform.offset.to_array().map(f64::from);
+            let spec = NumberSpec {
+                step: 1.0,
+                decimals: 0,
+                ..NumberSpec::default()
+            };
+            if vec3_field(ui, ("position", node), &mut position, spec) {
+                #[expect(clippy::cast_possible_truncation, reason = "an offset in whole voxels")]
+                let offset = IVec3::from_array(position.map(|v| v.round() as i32));
+                *command = Some(Command::SetTransform {
+                    node,
+                    transform: Transform { offset, ..transform },
+                });
+            }
+        });
+        let turns = [
+            (hud.tr("ins-left"), Orientation::rotation(1, -1)),
+            (hud.tr("ins-right"), Orientation::rotation(1, 1)),
+        ];
+        ui.label(widgets::muted(hud.tr("prop-rotate")));
+        if let Some(index) = button_row(ui, &[&turns[0].0, &turns[1].0]) {
+            *command = turned(&hud.editor.scene, node, turns[index].1)
+                .map(|transform| Command::SetTransform { node, transform });
+        }
+        ui.label(widgets::muted(hud.tr("ins-flip")));
+        if let Some(index) = button_row(ui, &["X", "Z"]) {
+            *command = turned(&hud.editor.scene, node, Orientation::mirror(index * 2))
+                .map(|transform| Command::SetTransform { node, transform });
+        }
+    });
+    widgets::structure::property_section(ui, "instances-section", &hud.tr("ins-instances"), true, |ui| {
+        if instances > 1 {
+            ui.label(widgets::muted(hud.i18n.tr_args(
+                "ins-shared",
+                &[(
+                    "count",
+                    fluent_bundle::FluentValue::from(i64::try_from(instances).unwrap_or(i64::MAX)),
+                )],
+            )));
+        }
+        let add = hud.tr("ins-add-instance");
+        let unique = hud.tr("ins-make-unique");
+        match button_row(ui, &[&add, &unique]) {
+            Some(0) => *command = Some(Command::DuplicateAsInstance { node }),
+            Some(_) => *command = Some(Command::MakeUnique { node }),
+            None => {}
+        }
+    });
 }

@@ -720,6 +720,11 @@ static VOLUME_OUTPUT: NodeSpec = NodeSpec {
     inputs: &[
         float_in("Density", 0.0, (0.0, 64.0)),
         color_in("Scattering color", InputValue::Color([1.0, 1.0, 1.0])),
+        // Henyey-Greenstein asymmetry: forward scattering above zero, back scattering below.
+        float_in("Anisotropy", 0.3, (-0.95, 0.95)),
+        // The most a linked Density can reach: the renderer samples the haze by delta tracking with this as the
+        // bound, so a pattern above it is clipped to it. Unused while Density is a plain number.
+        float_in("Max density", 4.0, (0.0, 64.0)),
     ],
     outputs: &[],
     params: &[],

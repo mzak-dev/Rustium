@@ -2,7 +2,9 @@
 //! renderer needs. The interface for it lives in `hud/render_*.rs`.
 
 use glam::Vec3;
-use rustium_render::{Ground, RenderPass, RenderStyle, Sky, ThinLens, TraceFrame, TraceProgress};
+use rustium_render::{
+    Ground, NEUTRAL_KELVIN, RenderPass, RenderStyle, Sky, ThinLens, Tonemapper, TraceFrame, TraceProgress,
+};
 use web_time::{Duration, Instant};
 
 use crate::camera::{OrbitCamera, Projection};
@@ -130,6 +132,8 @@ pub(crate) enum OrbitAround {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ImageFormat {
     Png,
+    /// 16 bits per channel.
+    Png16,
     Exr,
     /// A turntable video; needs `ffmpeg`.
     Mp4,
@@ -187,11 +191,15 @@ pub(crate) struct RenderState {
     pub(crate) bounces: u32,
     pub(crate) lens_mm: f32,
     pub(crate) projection: ViewProjection,
+    /// 360° panorama lens; `View` renders through the camera as usual.
+    pub(crate) panorama: rustium_render::Projection,
     pub(crate) style: RenderStyle,
     pub(crate) denoise: bool,
     /// Which layer of the render the frame shows and Save image writes.
     pub(crate) pass: RenderPass,
     pub(crate) dof: bool,
+    /// Aperture blades: 0 is a round opening, 3 and more a polygon.
+    pub(crate) blades: u32,
     /// Aperture as an f-number (smaller is a stronger blur).
     pub(crate) aperture: f32,
     /// Distance to the focal plane in metres; `None` follows the distance to the orbit target.
@@ -228,6 +236,18 @@ pub(crate) struct RenderState {
     pub(crate) guides: bool,
     /// Exposure compensation in stops, applied before tonemapping (preview and saved PNG).
     pub(crate) exposure_ev: f32,
+    /// The tonemapping curve.
+    pub(crate) tonemapper: Tonemapper,
+    /// White balance in Kelvin.
+    pub(crate) white_balance_kelvin: f32,
+    /// Share of the light that bleeds out of highlights, `0` for none.
+    pub(crate) bloom: f32,
+    /// Brightness multiplier of the environment image.
+    pub(crate) env_intensity: f32,
+    /// File name of the environment image in use; `None` for the sky preset.
+    pub(crate) environment_name: Option<String>,
+    /// Turn of the environment image around the vertical axis, in degrees.
+    pub(crate) env_rotation_degrees: f32,
     /// Where the HUD put the image this frame, in points: `[x, y, width, height]`.
     pub(crate) frame_rect: Option<[f32; 4]>,
     pub(crate) progress: TraceProgress,
@@ -252,9 +272,11 @@ impl RenderState {
             bounces: 6,
             lens_mm,
             projection: ViewProjection::Perspective,
+            panorama: rustium_render::Projection::View,
             style: RenderStyle::Traced,
             denoise: true,
             pass: RenderPass::Beauty,
+            blades: 0,
             dof: false,
             aperture: 2.8,
             focus_m: None,
@@ -285,6 +307,12 @@ impl RenderState {
             running: true,
             guides: true,
             exposure_ev: DEFAULT_EXPOSURE_EV,
+            tonemapper: Tonemapper::default(),
+            white_balance_kelvin: NEUTRAL_KELVIN,
+            bloom: 0.0,
+            env_intensity: 1.0,
+            environment_name: None,
+            env_rotation_degrees: 0.0,
             frame_rect: None,
             progress: TraceProgress {
                 samples: 0,
@@ -534,12 +562,19 @@ impl RenderState {
             running: true,
             frame_rect: [0.0, 0.0, size.0 as f32, size.1 as f32],
             exposure: self.exposure(),
+            tonemapper: self.tonemapper,
+            white_balance_kelvin: self.white_balance_kelvin,
+            bloom: self.bloom,
+            env_intensity: self.env_intensity,
+            env_rotation_degrees: self.env_rotation_degrees,
             style: self.style,
-            denoise: self.denoise,
+            denoise: self.denoise && !self.panorama.is_panoramic(),
+            projection: self.panorama,
             lens: self.dof.then(|| ThinLens {
                 eye: camera.eye().to_array(),
                 radius: aperture_radius_voxels(lens_mm, self.aperture, focus_voxels),
                 focus_distance: focus_voxels,
+                blades: self.blades,
             }),
             pass: self.pass,
         }

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use egui::{Align2, Color32, Context, RichText, vec2};
+use egui::{Align2, Context, RichText, vec2};
 
 use super::{Hud, Intro, MARGIN, Place, TOP_BAR_HEIGHT, island};
 use crate::theme;
@@ -40,16 +40,15 @@ pub(crate) fn show(ctx: &Context, hud: &mut Hud<'_>) {
     }
     ctx.request_repaint_after(Duration::from_millis(500));
     let (text, error) = (toast.text.clone(), toast.error);
-    let color = if error {
-        Color32::from_rgb(0xf0, 0x8a, 0x72)
-    } else {
-        theme::TEXT
-    };
+    let color = if error { theme::error() } else { theme::text() };
     let response = island(
         ctx,
         hud,
         "toast",
-        Place::Anchor(Align2::CENTER_TOP, vec2(0.0, MARGIN + TOP_BAR_HEIGHT + 12.0)),
+        Place::Anchor(
+            Align2::CENTER_TOP,
+            vec2(0.0, MARGIN + super::TITLE_HEIGHT + TOP_BAR_HEIGHT + 12.0),
+        ),
         Intro {
             delay: 0.0,
             from: vec2(0.0, -8.0),

@@ -6,6 +6,7 @@
 use egui::{Align2, Color32, Context, DragValue, Rect, Sense, Ui, Vec2, vec2};
 use rustium_core::{Brush, BrushKind, FillMode};
 
+use super::widgets::number_field::{NumberSpec, vec3_field};
 use super::widgets::{self, Look};
 use super::{Hud, Intro, MARGIN, Place, TOP_BAR_HEIGHT, centre_budget, fit_key, fit_level, island};
 use crate::editor::Tool;
@@ -25,7 +26,7 @@ pub(crate) fn show(ctx: &Context, hud: &mut Hud<'_>) {
         ctx,
         hud,
         "tool-options",
-        Place::Anchor(Align2::CENTER_TOP, vec2(0.0, MARGIN)),
+        Place::Anchor(Align2::CENTER_TOP, vec2(0.0, MARGIN + super::TITLE_HEIGHT)),
         Intro {
             delay: 0.06,
             from: vec2(0.0, -16.0),
@@ -43,7 +44,7 @@ pub(crate) fn show(ctx: &Context, hud: &mut Hud<'_>) {
                 let tool = hud.editor.tool;
                 let ready = hud.editor.tool_ready();
                 let name = hud.tr(tool.message_key());
-                let color = if ready { theme::TEXT } else { theme::DISABLED };
+                let color = if ready { theme::text() } else { theme::disabled() };
                 let pill = tool_pill(ui, tool.icon(), &name, level == 0, color);
                 if !ready {
                     pill.on_hover_text(hud.tr("tool-needs-model"));
@@ -64,17 +65,48 @@ pub(crate) fn show(ctx: &Context, hud: &mut Hud<'_>) {
                     return;
                 }
                 widgets::divider(ui, 32.0);
+                // Attach / Erase / Paint as one switch, as in the mockup; the Toolbar still picks any Tool.
+                let modes = [Tool::Attach, Tool::Erase, Tool::Paint].map(|tool| (tool, hud.tr(tool.message_key())));
+                widgets::segmented(ui, &mut hud.editor.tool, &modes, ready);
+                widgets::divider(ui, 32.0);
                 brush_buttons(ui, hud, level >= FOLD_LEVEL);
                 widgets::divider(ui, 32.0);
                 if level < 2 {
                     ui.label(widgets::muted(hud.tr("size")));
                 }
-                ui.add(
-                    DragValue::new(&mut hud.editor.brush.size)
-                        .range(1..=Brush::MAX_SIZE)
-                        .speed(0.1),
-                )
-                .on_hover_text(hud.tr("size"));
+                if hud.editor.brush.kind == BrushKind::Voxel {
+                    // A Voxel brush is a box: X, Y and Z, each with its axis colour.
+                    let mut extent = hud.editor.brush.extents().map(f64::from);
+                    let spec = NumberSpec {
+                        step: 1.0,
+                        range: (1.0, f64::from(Brush::MAX_SIZE)),
+                        decimals: 0,
+                        ..NumberSpec::default()
+                    };
+                    // The fields share the width they are given, so give them a fixed one or the island stretches.
+                    let changed = ui
+                        .allocate_ui(vec2(196.0, 32.0), |ui| {
+                            vec3_field(ui, "brush-extent", &mut extent, spec)
+                        })
+                        .inner;
+                    if changed {
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            clippy::cast_sign_loss,
+                            reason = "clamped to 1..=MAX_SIZE"
+                        )]
+                        let extent = extent.map(|n| n.round().clamp(1.0, f64::from(Brush::MAX_SIZE)) as u32);
+                        hud.editor.brush.extent = Some(extent);
+                        hud.editor.brush.size = extent[0];
+                    }
+                } else {
+                    ui.add(
+                        DragValue::new(&mut hud.editor.brush.size)
+                            .range(1..=Brush::MAX_SIZE)
+                            .speed(0.1),
+                    )
+                    .on_hover_text(hud.tr("size"));
+                }
                 widgets::divider(ui, 32.0);
                 if level < 2 {
                     ui.label(widgets::muted(hud.tr("mirror")));
@@ -146,7 +178,7 @@ fn tool_pill(ui: &mut Ui, icon: Icon, name: &str, show_name: bool, color: Color3
         32.0
     };
     let (rect, response) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
-    ui.painter().rect_filled(rect, 7, Color32::from_white_alpha(20));
+    ui.painter().rect_filled(rect, 7, theme::hover());
     let icon_rect = if show_name {
         Rect::from_min_size(rect.left_center() + vec2(8.0, -9.0), Vec2::splat(18.0))
     } else {

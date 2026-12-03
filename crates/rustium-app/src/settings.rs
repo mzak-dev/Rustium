@@ -9,6 +9,7 @@ use tracing::warn;
 
 use crate::keymap::Keymap;
 use crate::mcp::McpSettings;
+use crate::theme::Theme;
 
 /// Interface language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -37,6 +38,16 @@ impl Accent {
             Self::Cyan => [0x35, 0xd0, 0xc8],
             Self::Blue => [0x7c, 0x9c, 0xf5],
             Self::Lime => [0xb6, 0xe3, 0x6a],
+        }
+    }
+
+    /// Position among the DS accent presets (Rust orange, cyan, blue, lime).
+    pub(crate) fn preset_index(self) -> usize {
+        match self {
+            Self::RustOrange => 0,
+            Self::Cyan => 1,
+            Self::Blue => 2,
+            Self::Lime => 3,
         }
     }
 
@@ -165,6 +176,16 @@ pub(crate) struct Settings {
     pub(crate) autosave_minutes: u32,
     pub(crate) undo_steps: u32,
     pub(crate) accent: Accent,
+    /// Colour theme.
+    pub(crate) theme: Theme,
+    /// Hue of every grey in degrees; `None` keeps the theme's own.
+    pub(crate) base_hue: Option<f32>,
+    /// Chroma of the greys (`0` is neutral); `None` keeps the theme's own.
+    pub(crate) base_chroma: Option<f32>,
+    /// Hue of the accent in degrees; `None` keeps the preset's.
+    pub(crate) accent_hue: Option<f32>,
+    /// Contrast of text and outlines, `0..=100` (50 is the standard set, 100 is high contrast).
+    pub(crate) contrast: f32,
     pub(crate) ui_scale_percent: u32,
     pub(crate) translucent_panels: bool,
     pub(crate) motion: Motion,
@@ -200,6 +221,11 @@ impl Default for Settings {
             autosave_minutes: 5,
             undo_steps: 200,
             accent: Accent::RustOrange,
+            theme: Theme::Dark,
+            base_hue: None,
+            base_chroma: None,
+            accent_hue: None,
+            contrast: 50.0,
             ui_scale_percent: 100,
             translucent_panels: true,
             motion: Motion::Full,
@@ -262,6 +288,11 @@ impl Settings {
             }
             Section::Interface => {
                 self.accent = defaults.accent;
+                self.theme = defaults.theme;
+                self.base_hue = defaults.base_hue;
+                self.base_chroma = defaults.base_chroma;
+                self.accent_hue = defaults.accent_hue;
+                self.contrast = defaults.contrast;
                 self.ui_scale_percent = defaults.ui_scale_percent;
                 self.translucent_panels = defaults.translucent_panels;
                 self.motion = defaults.motion;

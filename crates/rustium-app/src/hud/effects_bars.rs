@@ -66,7 +66,7 @@ pub(crate) fn top_centre(ctx: &Context, hud: &mut Hud<'_>) {
         ctx,
         hud,
         "effects-top",
-        Place::Anchor(Align2::CENTER_TOP, vec2(0.0, MARGIN)),
+        Place::Anchor(Align2::CENTER_TOP, vec2(0.0, MARGIN + super::TITLE_HEIGHT)),
         Intro {
             delay: 0.06,
             from: vec2(0.0, -16.0),
@@ -115,12 +115,16 @@ fn material_menu(ui: &mut Ui, hud: &mut Hud<'_>) {
         .enumerate()
         .map(|(index, graph)| effects::material_name(hud, index, graph))
         .collect();
+    let items: Vec<super::widgets::menu::Item> = names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| super::widgets::menu::Item::new(name.clone()).selected(index == selected))
+        .collect();
     egui::Popup::menu(&button).show(|ui| {
         ui.set_min_width(180.0);
-        for (index, name) in names.iter().enumerate() {
-            if ui.selectable_label(index == selected, name).clicked() {
-                hud.ui.effects.select_graph(index);
-            }
+        if let Some(index) = super::widgets::menu::show(ui, egui::Id::unique("material-picker"), &items) {
+            hud.ui.effects.select_graph(index);
+            ui.close();
         }
     });
 }
@@ -151,7 +155,7 @@ fn used_by(ui: &mut Ui, hud: &Hud<'_>, size: f32, limit: usize) {
         "effects-colors-count",
         &[("count", FluentValue::from(i64::try_from(ids.len()).unwrap_or(0)))],
     );
-    ui.label(widgets::mono(count, 11.0).color(theme::MUTED));
+    ui.label(widgets::mono(count, 11.0).color(theme::muted()));
 }
 
 /// Name, key, description key and icon of a graph Tool or action.
@@ -220,7 +224,7 @@ pub(super) const TOOLS: [ToolInfo; 6] = [
 fn tools_place(ctx: &Context, hud: &Hud<'_>) -> Place {
     let screen = ctx.content_rect();
     let height = hud.ui.island_rects.get("graph-tools").map_or(300.0, egui::Rect::height);
-    let highest = screen.top() + MARGIN + TOP_BAR_HEIGHT + 8.0;
+    let highest = screen.top() + MARGIN + super::TITLE_HEIGHT + TOP_BAR_HEIGHT + 8.0;
     let lowest = preview_island_rect(screen).top() - 8.0 - height;
     let centred = screen.center().y - height / 2.0;
     Place::Fixed(pos2(screen.left() + MARGIN, centred.min(lowest).max(highest)))
@@ -246,14 +250,14 @@ pub(crate) fn tools(ctx: &Context, hud: &mut Hud<'_>) {
                         ui.painter().hline(
                             rect.x_range().shrink(8.0),
                             rect.center().y,
-                            Stroke::new(1.0, theme::BORDER),
+                            Stroke::new(1.0, theme::border()),
                         );
                     }
                     let active = info.tool == Some(hud.ui.effects.tool);
                     let look = if active { Look::Accent } else { Look::Plain };
                     let response = widgets::icon_button(ui, info.icon, 44.0, look, true);
                     if info.letter && hud.settings.shortcut_letters {
-                        let color = if active { theme::ON_ACCENT } else { theme::MUTED };
+                        let color = if active { theme::on_accent() } else { theme::muted() };
                         ui.painter().text(
                             response.rect.right_bottom() - vec2(4.0, 3.0),
                             Align2::RIGHT_BOTTOM,
@@ -322,18 +326,18 @@ pub(crate) fn preview(ctx: &Context, hud: &mut Hud<'_>) {
                 corner(12, 12, 0, 0),
                 Color32::from_rgba_unmultiplied(17, 19, 23, 224),
             );
-            painter.hline(header.x_range(), header.bottom(), Stroke::new(1.0, theme::BORDER));
+            painter.hline(header.x_range(), header.bottom(), Stroke::new(1.0, theme::border()));
             // The viewport shows through the body, which is square: round its bottom corners with patches.
             for (point, x_sign) in [(rect.left_bottom(), 1.0), (rect.right_bottom(), -1.0)] {
                 corner_patch(painter, point, round, x_sign);
             }
-            painter.rect_stroke(rect, 12, Stroke::new(1.0, theme::BORDER), StrokeKind::Inside);
+            painter.rect_stroke(rect, 12, Stroke::new(1.0, theme::border()), StrokeKind::Inside);
             painter.text(
                 header.left_center() + vec2(12.0, 0.0),
                 Align2::LEFT_CENTER,
                 hud.tr("effects-preview"),
                 theme::bold(12.0),
-                theme::TEXT,
+                theme::text(),
             );
             let options = [
                 (PreviewShape::Model, hud.tr("preview-model")),
@@ -367,8 +371,8 @@ pub(crate) fn preview(ctx: &Context, hud: &mut Hud<'_>) {
             if empty {
                 let body = Rect::from_min_max(pos2(rect.left(), header.bottom()), rect.max);
                 let painter = ui.painter_at(body);
-                let galley = painter.layout(hint, FontId::proportional(11.0), theme::MUTED, body.width() - 32.0);
-                painter.galley(body.center() - galley.size() / 2.0, galley, theme::MUTED);
+                let galley = painter.layout(hint, FontId::proportional(11.0), theme::muted(), body.width() - 32.0);
+                painter.galley(body.center() - galley.size() / 2.0, galley, theme::muted());
             }
         });
     // Only the header blurs what is behind it; the body is the live 3D view.
@@ -490,17 +494,22 @@ pub(crate) fn hotbar(ctx: &Context, hud: &mut Hud<'_>) {
                 }
                 if count > visible {
                     let more = widgets::text_button(ui, &format!("+{}", count - visible), 38.0, Look::Plain, true);
-                    egui::Popup::menu(&more).show(|ui| {
-                        for index in visible..count {
+                    let items: Vec<super::widgets::menu::Item> = (visible..count)
+                        .map(|index| {
                             let name = hud
                                 .editor
                                 .scene
                                 .material_graphs()
                                 .get(index)
                                 .map_or_else(String::new, |graph| effects::material_name(hud, index, graph));
-                            if ui.selectable_label(index == hud.ui.effects.graph, name).clicked() {
-                                hud.ui.effects.select_graph(index);
-                            }
+                            super::widgets::menu::Item::new(name).selected(index == hud.ui.effects.graph)
+                        })
+                        .collect();
+                    egui::Popup::menu(&more).show(|ui| {
+                        if let Some(picked) = super::widgets::menu::show(ui, egui::Id::unique("material-more"), &items)
+                        {
+                            hud.ui.effects.select_graph(visible + picked);
+                            ui.close();
                         }
                     });
                 }
@@ -519,7 +528,7 @@ fn info_block(ui: &mut Ui, hud: &Hud<'_>) {
     ui.allocate_ui(vec2(112.0, 38.0), |ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.add(egui::Label::new(egui::RichText::new(name).font(theme::bold(12.0)).color(theme::TEXT)).truncate());
+            ui.add(egui::Label::new(egui::RichText::new(name).font(theme::bold(12.0)).color(theme::text())).truncate());
             let info = hud.i18n.tr_args(
                 "effects-material-info",
                 &[(
@@ -527,7 +536,7 @@ fn info_block(ui: &mut Ui, hud: &Hud<'_>) {
                     FluentValue::from(i64::try_from(graph.nodes().len()).unwrap_or(0)),
                 )],
             );
-            ui.label(widgets::mono(info, 10.0).color(theme::MUTED));
+            ui.label(widgets::mono(info, 10.0).color(theme::muted()));
         });
     });
 }
@@ -569,22 +578,26 @@ fn material_button(ui: &mut Ui, hud: &mut Hud<'_>, index: usize) {
     if response.clicked() {
         hud.ui.effects.select_graph(index);
     }
+    let deletable = index != 0;
+    let items = [
+        super::widgets::menu::Item::new(hud.tr("effects-duplicate")),
+        super::widgets::menu::Item::new(hud.tr("material-delete")).enabled(deletable),
+    ];
     response.context_menu(|ui| {
-        if ui.button(hud.tr("effects-duplicate")).clicked() {
-            let index = u32::try_from(index).unwrap_or(0);
-            if effects::command(hud, &effects::duplicate_command(hud, index)) {
-                let last = hud.editor.scene.material_graphs().len().saturating_sub(1);
-                hud.ui.effects.select_graph(last);
+        match super::widgets::menu::show(ui, egui::Id::unique(("material-menu", index)), &items) {
+            Some(0) => {
+                let index = u32::try_from(index).unwrap_or(0);
+                if effects::command(hud, &effects::duplicate_command(hud, index)) {
+                    let last = hud.editor.scene.material_graphs().len().saturating_sub(1);
+                    hud.ui.effects.select_graph(last);
+                }
+                ui.close();
             }
-            ui.close();
-        }
-        let deletable = index != 0;
-        if ui
-            .add_enabled(deletable, egui::Button::new(hud.tr("material-delete")))
-            .clicked()
-        {
-            delete_material(hud, index);
-            ui.close();
+            Some(1) => {
+                delete_material(hud, index);
+                ui.close();
+            }
+            _ => {}
         }
     });
 }
@@ -608,14 +621,14 @@ fn new_button(ui: &mut Ui, hud: &mut Hud<'_>) {
         .layout_no_wrap(label, FontId::proportional(12.0), Color32::WHITE);
     let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 44.0, 38.0), Sense::click());
     let fill = if response.hovered() {
-        theme::HOVER
+        theme::hover()
     } else {
         Color32::TRANSPARENT
     };
     let foreground = if response.hovered() {
         Color32::WHITE
     } else {
-        theme::MUTED
+        theme::muted()
     };
     ui.painter().rect_filled(rect, 7, fill);
     Icon::Plus.paint(
@@ -629,26 +642,35 @@ fn new_button(ui: &mut Ui, hud: &mut Hud<'_>) {
         foreground,
     );
     let full = hud.editor.scene.material_graphs().len() >= MaterialGraph::MAX_PER_SCENE;
+    let mut items = vec![
+        super::widgets::menu::Item::new(hud.tr("effects-new-blank"))
+            .enabled(!full)
+            .divider(),
+    ];
+    let labels: Vec<String> = SampleMaterial::ALL
+        .iter()
+        .map(|sample| effects::core_text(hud, sample.label()))
+        .collect();
+    items.extend(
+        labels
+            .iter()
+            .map(|label| super::widgets::menu::Item::new(label.clone()).enabled(!full)),
+    );
     egui::Popup::menu(&response).show(|ui| {
         ui.set_min_width(180.0);
-        if ui
-            .add_enabled(!full, egui::Button::new(hud.tr("effects-new-blank")))
-            .clicked()
-        {
-            add_material(hud, MaterialGraph::blank(&hud.i18n.tr("effects-new-name")));
-            ui.close();
-        }
-        ui.separator();
-        ui.label(widgets::muted(hud.tr("effects-new-sample")).size(11.0));
-        for sample in SampleMaterial::ALL {
-            let label = effects::core_text(hud, sample.label());
-            if ui.add_enabled(!full, egui::Button::new(&label)).clicked() {
-                let mut graph = sample.build();
-                graph.name = label;
+        match super::widgets::menu::show(ui, egui::Id::unique("material-new"), &items) {
+            Some(0) => {
+                add_material(hud, MaterialGraph::blank(&hud.i18n.tr("effects-new-name")));
+                ui.close();
+            }
+            Some(picked) => {
+                let mut graph = SampleMaterial::ALL[picked - 1].build();
+                graph.name.clone_from(&labels[picked - 1]);
                 translate_frames(hud, &mut graph);
                 add_material(hud, graph);
                 ui.close();
             }
+            None => {}
         }
     });
 }
@@ -722,8 +744,8 @@ pub(crate) fn corners(ctx: &Context, hud: &mut Hud<'_>) {
                 {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.label(widgets::mono(button, 11.0).color(theme::TEXT));
-                        ui.label(egui::RichText::new(hud.tr(key)).color(theme::MUTED).size(11.0));
+                        ui.label(widgets::mono(button, 11.0).color(theme::text()));
+                        ui.label(egui::RichText::new(hud.tr(key)).color(theme::muted()).size(11.0));
                     });
                 }
             });
@@ -763,8 +785,8 @@ pub(crate) fn corners(ctx: &Context, hud: &mut Hud<'_>) {
                     "effects-links-count",
                     &[("count", FluentValue::from(i64::try_from(links).unwrap_or(0)))],
                 );
-                ui.label(widgets::mono(nodes, 11.0).color(theme::SOFT));
-                ui.label(widgets::mono(links, 11.0).color(theme::SOFT));
+                ui.label(widgets::mono(nodes, 11.0).color(theme::soft()));
+                ui.label(widgets::mono(links, 11.0).color(theme::soft()));
             });
         },
     );
@@ -786,7 +808,7 @@ fn status_chip(ui: &mut Ui, hud: &Hud<'_>) {
             ui.spacing_mut().item_spacing.x = 6.0;
             let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
             ui.painter().circle_filled(dot.center(), 4.0, color);
-            ui.label(egui::RichText::new(text).color(theme::TEXT).size(12.0))
+            ui.label(egui::RichText::new(text).color(theme::text()).size(12.0))
         })
         .response;
     if let Some(message) = detail {

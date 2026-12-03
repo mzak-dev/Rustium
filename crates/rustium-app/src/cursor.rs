@@ -430,7 +430,7 @@ pub(crate) fn paint(ctx: &Context, spec: &CursorSpec, pos: Pos2, look: Look) {
     } else {
         1.0
     };
-    let light = theme::TEXT.gamma_multiply(dim);
+    let light = theme::text().gamma_multiply(dim);
     let at = |offset: Vec2| pos + offset * scale;
 
     match body(spec) {
@@ -460,7 +460,7 @@ pub(crate) fn paint(ctx: &Context, spec: &CursorSpec, pos: Pos2, look: Look) {
         Icon::Plus.paint_outlined(
             &painter,
             Rect::from_center_size(at(vec2(11.0, -11.0)), Vec2::splat(10.0 * scale)),
-            theme::TEXT,
+            theme::text(),
             OUTLINE,
         );
     }
@@ -469,7 +469,7 @@ pub(crate) fn paint(ctx: &Context, spec: &CursorSpec, pos: Pos2, look: Look) {
             brush_icon(brush),
             &painter,
             Rect::from_center_size(badge_centre + vec2(10.0, 10.0) * scale, Vec2::splat(9.0 * scale)),
-            theme::SOFT.gamma_multiply(dim),
+            theme::soft().gamma_multiply(dim),
             OUTLINE,
         );
     }
@@ -501,7 +501,7 @@ fn paint_badge(painter: &Painter, spec: &CursorSpec, centre: Pos2, scale: f32, l
             painter,
             centre,
             radius,
-            theme::PANEL_SOLID.gamma_multiply(0.9),
+            theme::panel_solid().gamma_multiply(0.9),
             Color32::TRANSPARENT,
         );
         Icon::Forbidden.paint(painter, Rect::from_center_size(centre, icon_box * 1.15), DANGER);
@@ -529,15 +529,15 @@ fn paint_badge(painter: &Painter, spec: &CursorSpec, centre: Pos2, scale: f32, l
             let fill = Color32::from_rgb(r, g, b);
             (fill, readable_on(fill))
         }
-        None if pressed => (look.accent, theme::ON_ACCENT),
-        None => (theme::PANEL_SOLID.gamma_multiply(0.92), theme::TEXT),
+        None if pressed => (look.accent, theme::on_accent()),
+        None => (theme::panel_solid().gamma_multiply(0.92), theme::text()),
     };
     disc(
         painter,
         centre,
         radius,
         fill,
-        if pressed { look.accent } else { theme::BORDER },
+        if pressed { look.accent } else { theme::border() },
     );
     icon.paint(painter, Rect::from_center_size(centre, icon_box), ink);
 }
@@ -560,7 +560,7 @@ fn readable_on(fill: Color32) -> Color32 {
 }
 
 fn paint_label(painter: &Painter, text: &str, left_centre: Pos2) {
-    let galley = painter.layout_no_wrap(text.to_owned(), FontId::monospace(11.0), theme::TEXT);
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::monospace(11.0), theme::text());
     let rect = Rect::from_min_size(
         left_centre - vec2(0.0, galley.size().y / 2.0 + 2.0),
         galley.size() + vec2(10.0, 4.0),
@@ -568,8 +568,8 @@ fn paint_label(painter: &Painter, text: &str, left_centre: Pos2) {
     painter.rect(
         rect,
         6,
-        theme::PANEL_SOLID.gamma_multiply(0.92),
-        Stroke::new(1.0, theme::BORDER),
+        theme::panel_solid().gamma_multiply(0.92),
+        Stroke::new(1.0, theme::border()),
         egui::StrokeKind::Outside,
     );
     painter.text(
@@ -577,7 +577,7 @@ fn paint_label(painter: &Painter, text: &str, left_centre: Pos2) {
         Align2::LEFT_CENTER,
         text,
         FontId::monospace(11.0),
-        theme::TEXT,
+        theme::text(),
     );
 }
 

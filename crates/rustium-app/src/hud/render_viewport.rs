@@ -66,27 +66,27 @@ pub(crate) fn paint(ui: &Ui, hud: &Hud<'_>) {
     label.append(
         &format!("{shot} · "),
         0.0,
-        egui::TextFormat::simple(FontId::proportional(11.0), theme::MUTED),
+        egui::TextFormat::simple(FontId::proportional(11.0), theme::muted()),
     );
     label.append(
         &format!("{:.0} mm", render.lens_mm),
         0.0,
-        egui::TextFormat::simple(FontId::monospace(11.0), theme::MUTED),
+        egui::TextFormat::simple(FontId::monospace(11.0), theme::muted()),
     );
     let label = painter.layout_job(label);
     let size = painter.layout_no_wrap(
         format!("{} × {}", render.size.0, render.size.1),
         FontId::monospace(11.0),
-        theme::MUTED,
+        theme::muted(),
     );
     let label_origin = frame.left_top() - vec2(0.0, 7.0 + label.size().y);
     let fits_both = label.size().x + size.size().x + 16.0 <= frame.width();
-    painter.galley(label_origin, label, theme::MUTED);
+    painter.galley(label_origin, label, theme::muted());
     if fits_both {
         painter.galley(
             frame.right_top() - vec2(size.size().x, 7.0 + size.size().y),
             size,
-            theme::MUTED,
+            theme::muted(),
         );
     }
     painter.rect_stroke(

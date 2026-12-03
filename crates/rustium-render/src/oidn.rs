@@ -50,18 +50,31 @@ const QUALITY_HIGH: c_int = 6;
 /// Bytes of one RGBA pixel of `f32`.
 const PIXEL_BYTES: usize = 16;
 
-/// Opens one candidate. On Windows the library's own folder is searched for the DLLs it needs (the shipped copy keeps
-/// the device and oneTBB DLLs beside it); elsewhere the libraries find each other through their own run paths.
+/// Opens one candidate. On Windows only a full path loads, and the library's own folder is searched for the DLLs it
+/// needs (the shipped copy keeps the device and oneTBB DLLs beside it); elsewhere the libraries find each other through
+/// their own run paths.
 fn open(candidate: &std::path::Path) -> Option<Library> {
     #[cfg(windows)]
     {
-        use libloading::os::windows::{LOAD_WITH_ALTERED_SEARCH_PATH, Library as Native};
-        let absolute = std::path::absolute(candidate).ok()?;
+        use libloading::os::windows::{
+            LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, Library as Native,
+        };
+        // A bare name would be looked up in the working directory, where anyone can plant a DLL: only full paths
+        // load, and their dependencies come from the library's own folder and the system folders, never the working
+        // directory.
+        if !candidate.is_absolute() {
+            return None;
+        }
         // SAFETY: loading a shared library runs its initialisers; OIDN's are the library's own and have no
         // preconditions on the caller.
-        unsafe { Native::load_with_flags(absolute, LOAD_WITH_ALTERED_SEARCH_PATH) }
-            .ok()
-            .map(Library::from)
+        unsafe {
+            Native::load_with_flags(
+                candidate,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+            )
+        }
+        .ok()
+        .map(Library::from)
     }
     #[cfg(not(windows))]
     {
